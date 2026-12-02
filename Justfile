@@ -30,12 +30,12 @@ build: require-uv
     uv build
 
 # Install the CLI executable to ~/.local/bin
-install: require-uv && (report-install env("UV_TOOL_BIN_DIR", env("XDG_BIN_HOME", home_directory() / ".local/bin")) / "hearthstone-linux")
+install: require-uv && (report-install env("UV_TOOL_BIN_DIR", env("XDG_BIN_HOME", home_directory() / ".local/bin")) / "hearthstone")
     uv tool install --reinstall --compile-bytecode .
 
 # Run the command-line interface
 run *args: require-uv
-    uv run hearthstone-linux {{ args }}
+    uv run hearthstone {{ args }}
 
 # Install repository dependencies
 setup: require-uv

@@ -5,7 +5,7 @@ description = "Setup and launch Hearthstone and Hearthstone Deck Tracker on Linu
 authors = [{ name = "zigai", email = "ziga.ivansek@gmail.com" }]
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = ["platformdirs>=4.0.0", "pydantic>=2.10.0"]
 
 classifiers = [
     "Typing :: Typed",
@@ -23,7 +23,7 @@ classifiers = [
 keywords = ["hearthstone_linux"]
 
 [project.scripts]
-hearthstone-linux = "hearthstone_linux.cli:main"
+hearthstone = "hearthstone_linux.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=9.1.1", "coverage>=7.16.0", "ruff==0.16.10", "pyrefly>=1.2.0", "rattle-lint>=3.4.0"]
