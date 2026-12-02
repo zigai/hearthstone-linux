@@ -6,17 +6,18 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from hearthstone_linux.errors import SetupError
-from hearthstone_linux.io import OperationContext
-from hearthstone_linux.settings import HearthstoneSettings, InstallConfig
+from hearthstone.distro import find_umu_run
+from hearthstone.errors import SetupError
+from hearthstone.io import OperationContext
+from hearthstone.settings import HearthstoneConfig, InstallConfig
 
 
 def umu_command() -> list[str]:
-    installed = shutil.which("umu-run")
+    installed = find_umu_run()
     if installed:
-        return [installed]
+        return [str(installed)]
 
-    raise SetupError("umu-run is missing; install the umu-launcher package")
+    raise SetupError("umu-run is missing; run 'hearthstone install' or install umu-launcher")
 
 
 def windows_path(path: Path) -> str:
@@ -25,7 +26,7 @@ def windows_path(path: Path) -> str:
 
 def proton_environment(
     config: InstallConfig,
-    game_settings: HearthstoneSettings | None = None,
+    app_config: HearthstoneConfig | None = None,
 ) -> dict[str, str]:
     env = os.environ.copy()
     for key in ("WINE_DISABLE_FULLSCREEN_HACK", "PROTON_REMOTE_DEBUG"):
@@ -43,18 +44,16 @@ def proton_environment(
             # Join the running Wine session instead of waiting for Battle.net Agent to exit.
             "PROTON_VERB": "run",
             "PROTON_ENABLE_WAYLAND": "0",
-            # ntsync hangs wineboot/rundll32 during prefix updates on this setup.
-            "PROTON_NO_NTSYNC": "1",
         }
     )
 
-    if game_settings is not None:
-        overrides = game_settings.format_dll_overrides()
+    if app_config is not None:
+        overrides = app_config.runtime.format_dll_overrides()
         if overrides:
             existing = env.get("WINEDLLOVERRIDES", "").strip(";")
             env["WINEDLLOVERRIDES"] = f"{existing};{overrides}" if existing else overrides
 
-        for key, value in game_settings.env.items():
+        for key, value in app_config.runtime.env.items():
             env[key] = value
 
     return env
@@ -62,9 +61,9 @@ def proton_environment(
 
 def wine_environment(
     config: InstallConfig,
-    game_settings: HearthstoneSettings | None = None,
+    app_config: HearthstoneConfig | None = None,
 ) -> dict[str, str]:
-    env = proton_environment(config, game_settings)
+    env = proton_environment(config, app_config)
     proton_bin = config.proton_dir / "files/bin"
     env["WINE"] = str(proton_bin / "wine")
     env["WINESERVER"] = str(proton_bin / "wineserver")
@@ -95,7 +94,7 @@ def native_dotnet_installed(prefix: Path) -> bool:
     return int(match.group(1), 16) >= 528040
 
 
-def ensure_prefix(ctx: OperationContext, game_settings: HearthstoneSettings) -> None:
+def ensure_prefix(ctx: OperationContext, app_config: HearthstoneConfig) -> None:
     prefix = ctx.config.prefix
     if (prefix / "drive_c").is_dir():
         return
@@ -106,13 +105,13 @@ def ensure_prefix(ctx: OperationContext, game_settings: HearthstoneSettings) -> 
         return
 
     prefix.mkdir(parents=True, exist_ok=True)
-    ctx.run([*umu_command(), "wineboot", "-u"], env=proton_environment(ctx.config, game_settings))
+    ctx.run([*umu_command(), "wineboot", "-u"], env=proton_environment(ctx.config, app_config))
     pfx = prefix / "pfx"
     if not pfx.exists():
         pfx.symlink_to(".")
 
 
-def install_dotnet(ctx: OperationContext, game_settings: HearthstoneSettings) -> None:
+def install_dotnet(ctx: OperationContext, app_config: HearthstoneConfig) -> None:
     if native_dotnet_installed(ctx.config.prefix):
         ctx.announce("native .NET Framework 4.8 already present")
         return
@@ -120,65 +119,64 @@ def install_dotnet(ctx: OperationContext, game_settings: HearthstoneSettings) ->
     ctx.announce("install native .NET Framework 4.8 and core fonts (this takes a while)")
     ctx.run(
         ["winetricks", "-q", "dotnet48", "corefonts"],
-        env=wine_environment(ctx.config, game_settings),
+        env=wine_environment(ctx.config, app_config),
     )
 
 
-def configure_scaling(ctx: OperationContext, game_settings: HearthstoneSettings) -> None:
+def configure_scaling(ctx: OperationContext, app_config: HearthstoneConfig) -> None:
     dpi = round(96 * ctx.config.scale)
     verb = "would set" if ctx.config.dry_run else "set"
     ctx.announce(f"{verb} Wine UI scaling to {dpi} DPI ({ctx.config.scale:g}x)")
     if ctx.config.dry_run:
         return
 
-    fullscreen_mode = 1 if game_settings.graphics_fullscreen else 3
-    use_native = 1 if game_settings.graphics_fullscreen else 0
+    game = app_config.game
+    fullscreen_mode = 1 if game.graphics_fullscreen else 3
+    use_native = 1 if game.graphics_fullscreen else 0
     unity_lines = [
         "[HKEY_CURRENT_USER\\Software\\Blizzard Entertainment\\Hearthstone]",
         f'"Screenmanager Fullscreen mode_h3630240806"=dword:{fullscreen_mode:08x}',
         f'"Screenmanager Resolution Use Native_h1405027254"=dword:{use_native:08x}',
-        f'"Screenmanager Window Position X_h4088080503"=dword:{game_settings.winposx:08x}',
-        f'"Screenmanager Window Position Y_h4088080502"=dword:{game_settings.winposy:08x}',
+        f'"Screenmanager Window Position X_h4088080503"=dword:{game.winposx:08x}',
+        f'"Screenmanager Window Position Y_h4088080502"=dword:{game.winposy:08x}',
     ]
-    if game_settings.graphics_width is not None:
+    if game.graphics_width is not None:
         unity_lines.append(
-            f'"Screenmanager Resolution Width_h182942802"=dword:{game_settings.graphics_width:08x}'
+            f'"Screenmanager Resolution Width_h182942802"=dword:{game.graphics_width:08x}'
         )
         unity_lines.append(
-            f'"Screenmanager Resolution Window Width_h2524650974"=dword:{game_settings.graphics_width:08x}'
+            f'"Screenmanager Resolution Window Width_h2524650974"=dword:{game.graphics_width:08x}'
         )
-    if game_settings.graphics_height is not None:
+    if game.graphics_height is not None:
         unity_lines.append(
-            f'"Screenmanager Resolution Height_h2627697771"=dword:{game_settings.graphics_height:08x}'
+            f'"Screenmanager Resolution Height_h2627697771"=dword:{game.graphics_height:08x}'
         )
         unity_lines.append(
-            f'"Screenmanager Resolution Window Height_h1684712807"=dword:{game_settings.graphics_height:08x}'
+            f'"Screenmanager Resolution Window Height_h1684712807"=dword:{game.graphics_height:08x}'
         )
-    unity_block = "\n".join(unity_lines)
 
-    path = ctx.config.prefix / "display.reg"
-    ctx.write_text(
-        path,
-        f"""Windows Registry Editor Version 5.00
-
-[HKEY_CURRENT_USER\\Control Panel\\Desktop]
+    sections = [
+        "Windows Registry Editor Version 5.00",
+        f"""[HKEY_CURRENT_USER\\Control Panel\\Desktop]
 "LogPixels"=dword:{dpi:08x}
-"Win8DpiScaling"=dword:00000001
-
-[HKEY_CURRENT_USER\\Software\\Wine\\Fonts]
-"LogPixels"=dword:{dpi:08x}
-
-[HKEY_CURRENT_USER\\Control Panel\\Colors]
+"Win8DpiScaling"=dword:00000001""",
+        f"""[HKEY_CURRENT_USER\\Software\\Wine\\Fonts]
+"LogPixels"=dword:{dpi:08x}""",
+    ]
+    if app_config.desktop.dark_wine_colors:
+        sections.append(
+            """[HKEY_CURRENT_USER\\Control Panel\\Colors]
 "Window"="0 0 0"
 "AppWorkSpace"="0 0 0"
-"Background"="0 0 0"
+"Background"="0 0 0\""""
+        )
 
-{unity_block}
-""",
-    )
+    sections.append("\n".join(unity_lines))
+    path = ctx.config.prefix / "display.reg"
+    ctx.write_text(path, "\n\n".join(sections) + "\n")
     ctx.run(
         [*umu_command(), "regedit", "/S", str(path)],
-        env=proton_environment(ctx.config, game_settings),
+        env=proton_environment(ctx.config, app_config),
     )
 
 
@@ -199,9 +197,7 @@ def find_running_windows_programs(proc_root: Path = Path("/proc")) -> list[str]:
             continue
 
         try:
-            command = (
-                (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
-            )
+            command = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
         except OSError:
             continue
 

@@ -4,14 +4,14 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from hearthstone_linux.errors import SetupError
-from hearthstone_linux.io import (
+from hearthstone.errors import SetupError
+from hearthstone.io import (
     OperationContext,
+    create_http_client,
     download,
     github_release,
     read_json_or,
@@ -19,23 +19,17 @@ from hearthstone_linux.io import (
     safe_extract_tar,
     sha512,
 )
-from hearthstone_linux.settings import (
+from hearthstone.settings import (
     HDT_REPOSITORY,
     PROTON_REPOSITORY,
-    HearthstoneSettings,
-    export_settings_schema,
+    GameSettings,
+    HdtSettings,
+    HearthstoneConfig,
+    RuntimeSettings,
+    export_config_schema,
+    load_config,
 )
-from hearthstone_linux.wine import proton_environment, umu_command
-
-ARCH_PACKAGES = (
-    "wine",
-    "winetricks",
-    "cabextract",
-    "unzip",
-    "umu-launcher",
-    "icoutils",
-    "util-linux",
-)
+from hearthstone.wine import proton_environment, umu_command
 
 LOG_CONFIG = """[Achievements]
 LogLevel=1
@@ -76,54 +70,6 @@ Verbose=True
 """
 
 
-def parse_os_release(text: str) -> dict[str, str]:
-    result: dict[str, str] = {}
-    for line in text.splitlines():
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-
-        key, value = line.split("=", 1)
-        result[key] = value.strip().strip("\"'")
-
-    return result
-
-
-def require_arch() -> None:
-    try:
-        values = parse_os_release(Path("/etc/os-release").read_text(encoding="utf-8"))
-    except OSError as e:
-        raise SetupError(f"cannot read /etc/os-release: {e}") from e
-
-    identifiers = {values.get("ID", ""), *values.get("ID_LIKE", "").split()}
-    if "arch" not in identifiers:
-        raise SetupError("this installer currently supports Arch-based systems only")
-
-
-def package_is_installed(package: str) -> bool:
-    return (
-        subprocess.run(
-            ["pacman", "-Q", package],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        ).returncode
-        == 0
-    )
-
-
-def install_arch_packages(ctx: OperationContext) -> None:
-    missing = [package for package in ARCH_PACKAGES if not package_is_installed(package)]
-    if not missing:
-        ctx.announce("Arch prerequisites already installed")
-        return
-
-    command = ["sudo", "pacman", "-S", "--needed"]
-    if ctx.config.yes:
-        command.append("--noconfirm")
-
-    ctx.run([*command, *missing])
-
-
 def install_proton(ctx: OperationContext) -> None:
     config = ctx.config
     if (config.proton_dir / "proton").is_file():
@@ -134,29 +80,32 @@ def install_proton(ctx: OperationContext) -> None:
         ctx.announce(f"would install and verify {config.proton_version}")
         return
 
-    release = github_release(PROTON_REPOSITORY, config.proton_version)
-    archive_names = {
-        f"{config.proton_version}.tar.gz",
-        f"{config.proton_version}-{os.uname().machine}.tar.gz",
-    }
-    archive_url = release_asset(
-        release,
-        lambda name: name in archive_names,
-        "a native-architecture .tar.gz asset",
-    )
-    checksum_name = Path(archive_url).name.removesuffix(".tar.gz") + ".sha512sum"
-    checksum_url = release_asset(
-        release,
-        lambda name: name == checksum_name,
-        "the matching SHA-512 checksum",
-    )
-    with tempfile.TemporaryDirectory(prefix="hearthstone-linux-proton-") as temp_name:
+    with (
+        create_http_client(timeout=180.0) as client,
+        tempfile.TemporaryDirectory(prefix="hearthstone-linux-proton-") as temp_name,
+    ):
+        release = github_release(PROTON_REPOSITORY, config.proton_version, client=client)
+        archive_names = {
+            f"{config.proton_version}.tar.gz",
+            f"{config.proton_version}-{os.uname().machine}.tar.gz",
+        }
+        archive_url = release_asset(
+            release,
+            lambda name: name in archive_names,
+            "a native-architecture .tar.gz asset",
+        )
+        checksum_name = Path(archive_url).name.removesuffix(".tar.gz") + ".sha512sum"
+        checksum_url = release_asset(
+            release,
+            lambda name: name == checksum_name,
+            "the matching SHA-512 checksum",
+        )
         temp = Path(temp_name)
         archive = temp / Path(archive_url).name
         checksum = temp / Path(checksum_url).name
         ctx.announce(f"download {archive_url}")
-        download(archive_url, archive)
-        download(checksum_url, checksum)
+        download(archive_url, archive, client=client)
+        download(checksum_url, checksum, client=client)
         expected = checksum.read_text(encoding="utf-8").split()[0].lower()
         actual = sha512(archive)
         if actual != expected:
@@ -170,7 +119,7 @@ def install_proton(ctx: OperationContext) -> None:
 
 
 def install_battle_net(
-    ctx: OperationContext, url: str, game_settings: HearthstoneSettings
+    ctx: OperationContext, url: str, app_config: HearthstoneConfig
 ) -> None:
     if ctx.config.battle_net_exe.is_file():
         ctx.announce("Battle.net already installed")
@@ -185,7 +134,7 @@ def install_battle_net(
         download(url, installer)
         ctx.run(
             [*umu_command(), str(installer)],
-            env=proton_environment(ctx.config, game_settings),
+            env=proton_environment(ctx.config, app_config),
         )
 
     if not ctx.config.battle_net_exe.is_file():
@@ -219,7 +168,11 @@ def update_hdt_xml(ctx: OperationContext, path: Path) -> None:
     ctx.write_text(path, text)
 
 
-def update_hdt_overlay_background_hiding(ctx: OperationContext, path: Path) -> None:
+def update_hdt_overlay_settings(
+    ctx: OperationContext,
+    path: Path,
+    hdt_settings: HdtSettings,
+) -> None:
     try:
         text = path.read_text(encoding="utf-8")
         ET.fromstring(text)
@@ -227,22 +180,28 @@ def update_hdt_overlay_background_hiding(ctx: OperationContext, path: Path) -> N
         return
 
     updated = text
-    # Wine maps HDT's transparent popup overlay with override_redirect=1, so KWin
-    # cannot minimize or lower it; HDT itself must hide/unmap it in the background.
-    for tag in ("HideInBackground", "HideMenuOverlayInBackground"):
+    tag_values = {
+        "HideInBackground": "true" if hdt_settings.hide_in_background else "false",
+        "HideMenuOverlayInBackground": (
+            "true" if hdt_settings.hide_menu_overlay_in_background else "false"
+        ),
+    }
+    for tag, value in tag_values.items():
         pattern = re.compile(rf"(<{tag}>).*?(</{tag}>)")
-        updated, count = pattern.subn(r"\g<1>true\g<2>", updated, count=1)
+        updated, count = pattern.subn(rf"\g<1>{value}\g<2>", updated, count=1)
         if count == 0:
             closing = updated.rfind("</Config>")
             if closing >= 0:
-                updated = updated[:closing] + f"  <{tag}>true</{tag}>\n" + updated[closing:]
+                updated = updated[:closing] + f"  <{tag}>{value}</{tag}>\n" + updated[closing:]
 
-    updated = re.sub(
-        r"(<TrackerWindowTop>)-\d+(</TrackerWindowTop>)",
-        r"\g<1>150\g<2>",
-        updated,
-        count=1,
-    )
+    if hdt_settings.clamp_negative_top is not None:
+        updated = re.sub(
+            r"(<TrackerWindowTop>)-\d+(</TrackerWindowTop>)",
+            rf"\g<1>{hdt_settings.clamp_negative_top}\g<2>",
+            updated,
+            count=1,
+        )
+
     if updated != text:
         ctx.write_text(path, updated)
 
@@ -251,30 +210,37 @@ def install_hdt(
     ctx: OperationContext,
     asset_url: str | None,
     version: str,
-    game_settings: HearthstoneSettings,
+    app_config: HearthstoneConfig,
 ) -> None:
     if ctx.config.dry_run:
         ctx.announce(f"would install HDT {version} with its native Velopack updater")
         return
 
-    if asset_url is None:
-        release = github_release(HDT_REPOSITORY, None if version == "latest" else version)
-        asset_url = release_asset(
-            release,
-            lambda name: name == "HDT-Installer.exe",
-            "HDT-Installer.exe",
-        )
-
     profile = ctx.config.hdt_profile_dir
     had_updater = (ctx.config.hdt_install_dir / "Update.exe").is_file()
-    ctx.backup(profile)
-    ctx.backup(ctx.config.hdt_install_dir)
-    with tempfile.TemporaryDirectory(prefix="hearthstone-linux-hdt-") as temp_name:
+    with (
+        create_http_client(timeout=180.0) as client,
+        tempfile.TemporaryDirectory(prefix="hearthstone-linux-hdt-") as temp_name,
+    ):
+        if asset_url is None:
+            release = github_release(
+                HDT_REPOSITORY,
+                None if version == "latest" else version,
+                client=client,
+            )
+            asset_url = release_asset(
+                release,
+                lambda name: name == "HDT-Installer.exe",
+                "HDT-Installer.exe",
+            )
+
+        ctx.backup(profile)
+        ctx.backup(ctx.config.hdt_install_dir)
         installer = Path(temp_name) / "HDT-Installer.exe"
-        download(asset_url, installer)
+        download(asset_url, installer, client=client)
         ctx.run(
             [*umu_command(), str(installer), "--silent"],
-            env=proton_environment(ctx.config, game_settings),
+            env=proton_environment(ctx.config, app_config),
         )
 
     if not (ctx.config.hdt_install_dir / "Update.exe").is_file() or not (
@@ -286,7 +252,7 @@ def install_hdt(
         update_hdt_xml(ctx, profile / "config.xml")
 
 
-def configure_hdt_and_logs(ctx: OperationContext) -> None:
+def configure_hdt_and_logs(ctx: OperationContext, hdt_settings: HdtSettings) -> None:
     user = ctx.config.resolved_windows_user
     log_path = (
         ctx.config.drive_c / "users" / user / "AppData/Local/Blizzard/Hearthstone/log.config"
@@ -295,25 +261,27 @@ def configure_hdt_and_logs(ctx: OperationContext) -> None:
     config_path = ctx.config.hdt_profile_dir / "config.xml"
     if not config_path.exists():
         updates = "true" if (ctx.config.hdt_install_dir / "Update.exe").is_file() else "false"
+        hide_bg = "true" if hdt_settings.hide_in_background else "false"
+        hide_menu = "true" if hdt_settings.hide_menu_overlay_in_background else "false"
         minimal = (
             '<?xml version="1.0" encoding="utf-8"?>\n'
             '<Config xmlns:xsd="http://www.w3.org/2001/XMLSchema" '
             'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n'
             f"  <CheckForUpdates>{updates}</CheckForUpdates>\n"
             "  <UseHardwareAcceleration>false</UseHardwareAcceleration>\n"
-            "  <HideInBackground>true</HideInBackground>\n"
-            "  <HideMenuOverlayInBackground>true</HideMenuOverlayInBackground>\n"
+            f"  <HideInBackground>{hide_bg}</HideInBackground>\n"
+            f"  <HideMenuOverlayInBackground>{hide_menu}</HideMenuOverlayInBackground>\n"
             "</Config>\n"
         )
         ctx.write_text(config_path, minimal)
     else:
-        update_hdt_overlay_background_hiding(ctx, config_path)
+        update_hdt_overlay_settings(ctx, config_path, hdt_settings)
 
 
-def configure_hearthstone_options(ctx: OperationContext) -> HearthstoneSettings:
-    json_path = ctx.config.config_path
-    schema_path = json_path.parent / "settings.schema.json"
-    ctx.write_text(schema_path, json.dumps(export_settings_schema(), indent=2) + "\n", backup=False)
+def configure_hearthstone_options(ctx: OperationContext) -> HearthstoneConfig:
+    toml_path = ctx.config.config_path
+    schema_path = toml_path.parent / "config.schema.json"
+    ctx.write_text(schema_path, json.dumps(export_config_schema(), indent=2) + "\n", backup=False)
 
     user = ctx.config.resolved_windows_user
     options_path = (
@@ -326,27 +294,25 @@ def configure_hearthstone_options(ctx: OperationContext) -> HearthstoneSettings:
         except OSError as e:
             raise SetupError(f"cannot read Hearthstone options {options_path}: {e}") from e
 
-    if not json_path.is_file():
-        game_settings = (
-            HearthstoneSettings.from_options_txt(current_text)
-            if current_text
-            else HearthstoneSettings()
+    if not toml_path.is_file():
+        app_config = HearthstoneConfig(
+            runtime=RuntimeSettings(
+                prefix=ctx.config.prefix,
+                compatibility_tools=ctx.config.compatibility_tools,
+                proton_version=ctx.config.proton_version,
+                hdt_version=ctx.config.hdt_version,
+                scale=ctx.config.scale,
+                windows_user=ctx.config.windows_user,
+            ),
+            game=GameSettings.from_options_txt(current_text) if current_text else GameSettings(),
         )
-        ctx.write_text(
-            json_path,
-            game_settings.model_dump_json(by_alias=True, exclude_none=True, indent=2) + "\n",
-        )
+        ctx.write_text(toml_path, app_config.to_toml())
     else:
-        try:
-            game_settings = HearthstoneSettings.model_validate_json(
-                json_path.read_text(encoding="utf-8")
-            )
-        except Exception as e:
-            raise SetupError(f"invalid Hearthstone settings in {json_path}:\n{e}") from e
+        app_config = load_config(toml_path)
 
-    updated_text = game_settings.apply_to_options_txt(current_text)
+    updated_text = app_config.game.apply_to_options_txt(current_text)
     ctx.write_text(options_path, updated_text)
-    return game_settings
+    return app_config
 
 
 def remove_forced_screen_arguments(arguments: str) -> str:

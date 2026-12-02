@@ -5,22 +5,21 @@ import subprocess
 import sys
 from pathlib import Path
 
-from hearthstone_linux.apps import (
+from hearthstone.apps import (
     configure_battlenet_game_arguments,
     configure_hdt_and_logs,
     configure_hearthstone_options,
-    install_arch_packages,
     install_battle_net,
     install_hdt,
     install_proton,
-    require_arch,
     write_launcher,
 )
-from hearthstone_linux.desktop import KWIN_SCRIPT_ID, configure_desktop, configure_kde
-from hearthstone_linux.errors import SetupError
-from hearthstone_linux.io import OperationContext
-from hearthstone_linux.settings import InstallConfig, load_game_settings, validate_config
-from hearthstone_linux.wine import (
+from hearthstone.desktop import configure_desktop, configure_kde, kwin_script_path
+from hearthstone.distro import find_umu_run, install_system_packages, should_manage_kde
+from hearthstone.errors import SetupError
+from hearthstone.io import OperationContext
+from hearthstone.settings import InstallConfig, load_config, validate_config
+from hearthstone.wine import (
     configure_scaling,
     desktop_environment,
     ensure_prefix,
@@ -81,19 +80,6 @@ def confirm_hdt_update(config: InstallConfig) -> None:
         raise SetupError("cancelled")
 
 
-def save_state(ctx: OperationContext) -> None:
-    config = ctx.config
-    ctx.write_json(
-        config.state_path,
-        {
-            "scale": config.scale,
-            "proton_version": config.proton_version,
-            "compatibility_tools": str(config.compatibility_tools),
-            "windows_user": config.windows_user,
-        },
-    )
-
-
 def rotate_log(path: Path) -> None:
     if path.is_file() and path.stat().st_size > 0:
         previous = path.with_suffix(".prev.log")
@@ -107,16 +93,15 @@ def configure(config: InstallConfig, *, skip_kde: bool = False) -> int:
     validate_config(config)
     confirm_install(config)
     ctx = OperationContext(config)
-    game_settings = configure_hearthstone_options(ctx)
+    app_config = configure_hearthstone_options(ctx)
     configure_battlenet_game_arguments(ctx)
-    configure_hdt_and_logs(ctx)
+    configure_hdt_and_logs(ctx, app_config.hdt)
     write_launcher(ctx)
-    configure_scaling(ctx, game_settings)
+    configure_scaling(ctx, app_config)
     configure_desktop(ctx)
-    if not skip_kde:
-        configure_kde(ctx, game_settings, reload_desktop=False)
+    if should_manage_kde(app_config.desktop.kde, skip_kde=skip_kde):
+        configure_kde(ctx, app_config, reload_desktop=False)
 
-    save_state(ctx)
     if ctx.backup_root:
         ctx.announce(f"backups: {ctx.backup_root}")
 
@@ -137,37 +122,35 @@ def install(
     skip_packages: bool,
     skip_proton: bool,
 ) -> int:
-    require_arch()
     validate_config(config)
     confirm_install(config)
     ctx = OperationContext(config)
-    game_settings = load_game_settings(config.config_path)
+    app_config = load_config(config.config_path)
 
     if not skip_packages:
-        install_arch_packages(ctx)
+        install_system_packages(ctx)
 
     if not skip_proton:
         install_proton(ctx)
 
-    ensure_prefix(ctx, game_settings)
+    ensure_prefix(ctx, app_config)
     if not skip_dotnet:
-        install_dotnet(ctx, game_settings)
+        install_dotnet(ctx, app_config)
 
     if not skip_battlenet:
-        install_battle_net(ctx, battlenet_url, game_settings)
+        install_battle_net(ctx, battlenet_url, app_config)
 
     if not skip_hdt:
-        install_hdt(ctx, hdt_url, hdt_version, game_settings)
+        install_hdt(ctx, hdt_url, hdt_version, app_config)
 
-    game_settings = configure_hearthstone_options(ctx)
+    app_config = configure_hearthstone_options(ctx)
     configure_battlenet_game_arguments(ctx)
-    configure_hdt_and_logs(ctx)
+    configure_hdt_and_logs(ctx, app_config.hdt)
     write_launcher(ctx)
-    configure_scaling(ctx, game_settings)
+    configure_scaling(ctx, app_config)
     configure_desktop(ctx)
-    save_state(ctx)
-    if not skip_kde:
-        configure_kde(ctx, game_settings, reload_desktop=reload_desktop)
+    if should_manage_kde(app_config.desktop.kde, skip_kde=skip_kde):
+        configure_kde(ctx, app_config, reload_desktop=reload_desktop)
 
     if ctx.backup_root:
         ctx.announce(f"backups: {ctx.backup_root}")
@@ -193,8 +176,8 @@ def update_hdt(
 
     confirm_hdt_update(config)
     ctx = OperationContext(config)
-    game_settings = load_game_settings(config.config_path)
-    install_hdt(ctx, hdt_url, hdt_version, game_settings)
+    app_config = load_config(config.config_path)
+    install_hdt(ctx, hdt_url, hdt_version, app_config)
     write_launcher(ctx)
     if ctx.backup_root:
         ctx.announce(f"backups: {ctx.backup_root}")
@@ -209,7 +192,7 @@ def update_hdt(
 
 def launch(config: InstallConfig, app: str = "all") -> int:
     validate_config(config)
-    game_settings = load_game_settings(config.config_path)
+    app_config = load_config(config.config_path)
     if app == "hdt":
         arguments = [str(config.hdt_exe)]
     elif app == "battlenet":
@@ -225,7 +208,7 @@ def launch(config: InstallConfig, app: str = "all") -> int:
             arguments.append("hearthstone")
 
     session = find_wine_session(config)
-    env = proton_environment(config, game_settings)
+    env = proton_environment(config, app_config)
     if session is None:
         if not env.get("DISPLAY"):
             for key, value in desktop_environment().items():
@@ -270,8 +253,9 @@ def launch(config: InstallConfig, app: str = "all") -> int:
     return 0
 
 
-def verify(config: InstallConfig, *, kde: bool = True) -> int:
+def verify(config: InstallConfig, *, skip_kde: bool = False) -> int:
     validate_config(config)
+    app_config = load_config(config.config_path)
     user = config.resolved_windows_user
     checks = {
         "Wine prefix": config.drive_c.is_dir(),
@@ -284,13 +268,11 @@ def verify(config: InstallConfig, *, kde: bool = True) -> int:
         ).is_file(),
         "combined launcher": config.launcher.is_file(),
         config.proton_version: (config.proton_dir / "proton").is_file(),
-        "UMU runtime": bool(shutil.which("umu-run")),
+        "UMU runtime": find_umu_run() is not None,
         "HDT native updater": (config.hdt_install_dir / "Update.exe").is_file(),
     }
-    if kde:
-        checks["KWin overlay script"] = (
-            Path.home() / ".local/share/kwin/scripts" / KWIN_SCRIPT_ID / "contents/code/main.js"
-        ).is_file()
+    if should_manage_kde(app_config.desktop.kde, skip_kde=skip_kde):
+        checks["KWin overlay script"] = kwin_script_path().is_file()
 
     for name, passed in checks.items():
         status = "ok" if passed else "missing"

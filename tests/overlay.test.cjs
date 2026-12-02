@@ -7,7 +7,7 @@ const test = require("node:test");
 const vm = require("node:vm");
 
 const template = readFileSync(
-    path.join(__dirname, "../hearthstone_linux/assets/overlay.js"),
+    path.join(__dirname, "../hearthstone/assets/overlay.js"),
     "utf8",
 );
 

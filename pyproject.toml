@@ -1,11 +1,18 @@
 [project]
-name = "hearthstone_linux"
+name = "hearthstone-linux"
 version = "0.1.0"
 description = "Setup and launch Hearthstone and Hearthstone Deck Tracker on Linux with UMU/Proton"
 authors = [{ name = "zigai", email = "ziga.ivansek@gmail.com" }]
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["platformdirs>=4.0.0", "pydantic>=2.10.0"]
+dependencies = [
+    "httpx2>=2.17.0",
+    "interfacy>=0.12.0",
+    "platformdirs>=4.0.0",
+    "pydantic>=2.10.0",
+    "tomlkit>=0.15.3",
+    "tqdm>=4.70.1",
+]
 
 classifiers = [
     "Typing :: Typed",
@@ -20,17 +27,23 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
 ]
 
-keywords = ["hearthstone_linux"]
+keywords = ["hearthstone"]
 
 [project.scripts]
-hearthstone = "hearthstone_linux.cli:main"
+hearthstone = "hearthstone.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=9.1.1", "coverage>=7.16.0", "ruff==0.16.10", "pyrefly>=1.2.0", "rattle-lint>=3.4.0"]
 
 
 [dependency-groups]
-dev = ["pytest>=9.1.1", "coverage>=7.16.0", "ruff==0.16.10", "pyrefly>=1.2.0", "rattle-lint>=3.4.0"]
+dev = [
+    "pytest>=9.1.1",
+    "coverage>=7.16.0",
+    "ruff==0.16.10",
+    "pyrefly>=1.2.0",
+    "rattle-lint>=3.4.0",
+]
 
 [tool.uv]
 default-groups = ["dev"]
@@ -45,11 +58,11 @@ requires = ["uv_build>=0.12.3,<0.13.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = "hearthstone_linux"
+module-name = "hearthstone"
 module-root = ""
 
 [tool.coverage.run]
-source = ["hearthstone_linux"]
+source = ["hearthstone"]
 branch = true
 parallel = true
 patch = ["subprocess"]
@@ -64,7 +77,7 @@ exclude_lines = [
 omit = ["tests/*", "tests/**"]
 
 [tool.pyrefly]
-project-includes = ["hearthstone_linux"]
+project-includes = ["hearthstone"]
 project-excludes = ["tests/**"]
 search-path = ["."]
 disable-search-path-heuristics = true
@@ -230,7 +243,7 @@ line-ending = "lf"
 exclude = []
 
 [tool.ruff.lint.isort]
-known-first-party = ["hearthstone_linux", "tests"]
+known-first-party = ["hearthstone", "tests"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"

@@ -6,17 +6,20 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import time
-import urllib.request
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from hearthstone_linux.errors import SetupError
-from hearthstone_linux.settings import InstallConfig
+import httpx2
+from tqdm import tqdm
+
+from hearthstone.errors import SetupError
+from hearthstone.settings import APP_VERSION, InstallConfig
 
 
 @dataclass
@@ -121,15 +124,32 @@ def read_json_or(path: Path, default: Any) -> Any:
         raise SetupError(f"cannot parse JSON {path}: {e}") from e
 
 
-def download_json(url: str) -> dict[str, Any]:
-    request = urllib.request.Request(
-        url,
-        headers={"Accept": "application/vnd.github+json", "User-Agent": "hearthstone-linux/1"},
+def create_http_client(
+    *,
+    timeout: float = 30.0,
+    transport: httpx2.BaseTransport | None = None,
+) -> httpx2.Client:
+    return httpx2.Client(
+        headers={"User-Agent": f"hearthstone-linux/{APP_VERSION}"},
+        follow_redirects=True,
+        timeout=timeout,
+        transport=transport,
     )
+
+
+def download_json(url: str, *, client: httpx2.Client | None = None) -> dict[str, Any]:
+    headers = {"Accept": "application/vnd.github+json"}
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            value = json.load(response)
-    except (OSError, json.JSONDecodeError) as e:
+        if client is not None:
+            response = client.get(url, headers=headers)
+            response.raise_for_status()
+            value = response.json()
+        else:
+            with create_http_client(timeout=30.0) as owned_client:
+                response = owned_client.get(url, headers=headers)
+                response.raise_for_status()
+                value = response.json()
+    except (httpx2.HTTPError, ValueError) as e:
         raise SetupError(f"failed to fetch {url}: {e}") from e
 
     if not isinstance(value, dict):
@@ -138,9 +158,17 @@ def download_json(url: str) -> dict[str, Any]:
     return value
 
 
-def github_release(repository: str, tag: str | None = None) -> dict[str, Any]:
+def github_release(
+    repository: str,
+    tag: str | None = None,
+    *,
+    client: httpx2.Client | None = None,
+) -> dict[str, Any]:
     suffix = "latest" if tag is None else f"tags/{tag}"
-    return download_json(f"https://api.github.com/repos/{repository}/releases/{suffix}")
+    return download_json(
+        f"https://api.github.com/repos/{repository}/releases/{suffix}",
+        client=client,
+    )
 
 
 def release_asset(
@@ -158,24 +186,55 @@ def release_asset(
     raise SetupError(f"release does not contain {description}")
 
 
-def download(url: str, destination: Path) -> None:
-    request = urllib.request.Request(url, headers={"User-Agent": "hearthstone-linux/1"})
+def _stream_download(
+    client: httpx2.Client,
+    url: str,
+    destination: Path,
+    *,
+    show_progress: bool | None,
+) -> None:
+    with client.stream("GET", url) as response:
+        response.raise_for_status()
+        raw_length = response.headers.get("content-length")
+        total = int(raw_length) if raw_length and raw_length.isdigit() else None
+        disable_progress = not sys.stderr.isatty() if show_progress is None else not show_progress
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with (
+            destination.open("wb") as output,
+            tqdm(
+                total=total,
+                unit="B",
+                unit_scale=True,
+                unit_divisor=1024,
+                desc=destination.name,
+                disable=disable_progress,
+            ) as progress,
+        ):
+            for chunk in response.iter_bytes(chunk_size=1024 * 1024):
+                output.write(chunk)
+                progress.update(len(chunk))
+
+
+def download(
+    url: str,
+    destination: Path,
+    *,
+    client: httpx2.Client | None = None,
+    show_progress: bool | None = None,
+) -> None:
     try:
-        with urllib.request.urlopen(request, timeout=180) as response:
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            with destination.open("wb") as output:
-                shutil.copyfileobj(response, output, length=1024 * 1024)
-    except OSError as e:
+        if client is not None:
+            _stream_download(client, url, destination, show_progress=show_progress)
+        else:
+            with create_http_client(timeout=180.0) as owned_client:
+                _stream_download(owned_client, url, destination, show_progress=show_progress)
+    except (httpx2.HTTPError, OSError) as e:
         raise SetupError(f"failed to download {url}: {e}") from e
 
 
 def sha512(path: Path) -> str:
-    digest = hashlib.sha512()
     with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-
-    return digest.hexdigest()
+        return hashlib.file_digest(source, "sha512").hexdigest()
 
 
 def safe_extract_tar(archive: Path, destination: Path) -> None:

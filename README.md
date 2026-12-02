@@ -1,6 +1,8 @@
 # `hearthstone-linux`
 
-CLI tool (`hearthstone`) to install, configure, update, and launch Hearthstone and Hearthstone Deck Tracker on Linux. It uses UMU, GE-Proton, and KDE Plasma Wayland overlay integration, with `~/Games/Hearthstone` as the default prefix.
+CLI tool (`hearthstone`) to install, configure, update, and launch Hearthstone and Hearthstone Deck Tracker on Linux using UMU, GE-Proton, and optional KDE Plasma Wayland overlay integration.
+
+Supports Arch (`pacman`), Debian/Ubuntu (`apt-get`), Fedora (`dnf`), and openSUSE (`zypper`), installing the official `umu-launcher` zipapp to `~/.local/bin/umu-run` automatically when not packaged by the distro. Other/immutable distros work via `--skip-packages` once `winetricks`, `cabextract`, `unzip`, `nsenter`, and `umu-run` are available.
 
 ## Installation
 
@@ -11,10 +13,10 @@ uv tool install --reinstall .
 ## Usage
 
 ```sh
-# Fresh install on Arch Linux (downloads GE-Proton, .NET 4.8, Battle.net, and HDT)
+# Fresh install (downloads prerequisites, UMU, GE-Proton, .NET 4.8, Battle.net, and HDT)
 hearthstone install --yes
 
-# Repair settings, desktop shortcuts, and KWin overlay integration
+# Repair settings, desktop shortcuts, and desktop integration
 hearthstone configure --yes
 
 # Verify installation
@@ -29,6 +31,6 @@ hearthstone launch --app battlenet
 hearthstone launch --app hdt
 ```
 
-## Declarative settings
+## Configuration
 
-Settings live at `~/.config/hearthstone/settings.json` (validated against `settings.schema.json`). Optional `dll_overrides`, `env`, and `primary_display` keys let you plug in custom Wine DLL overrides, environment variables, or KDE display routing.
+Settings live in `~/.config/hearthstone/config.toml` (validated against `config.schema.json`), with `[runtime]`, `[game]`, `[desktop]`, and `[hdt]` sections. CLI flags override `[runtime]` values. Run `hearthstone schema` to print the JSON schema.

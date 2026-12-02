@@ -7,13 +7,14 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
-from hearthstone_linux.io import (
+from platformdirs import user_config_path, user_data_path
+
+from hearthstone.io import (
     OperationContext,
     read_ini_section,
-    remove_ini_section,
     update_ini_section,
 )
-from hearthstone_linux.settings import HearthstoneSettings
+from hearthstone.settings import HearthstoneConfig
 
 KWIN_SCRIPT_ID = "hearthstone-hdt-overlay"
 
@@ -32,8 +33,20 @@ KWIN_METADATA: dict[str, Any] = {
 }
 
 
+def xdg_data_root() -> Path:
+    return Path(user_data_path())
+
+
+def xdg_config_root() -> Path:
+    return Path(user_config_path())
+
+
+def kwin_script_path() -> Path:
+    return xdg_data_root() / "kwin/scripts" / KWIN_SCRIPT_ID / "contents/code/main.js"
+
+
 def render_overlay_script(primary_display: str | None, *, start_maximized: bool = True) -> str:
-    template = files("hearthstone_linux.assets").joinpath("overlay.js").read_text(encoding="utf-8")
+    template = files("hearthstone.assets").joinpath("overlay.js").read_text(encoding="utf-8")
     target = (primary_display or "").strip()
     rendered = template.replace('"__PRIMARY_DISPLAY__"', json.dumps(target), 1)
     return rendered.replace("__START_MAXIMIZED__", "true" if start_maximized else "false", 1)
@@ -44,9 +57,10 @@ def cli_executable() -> str:
 
 
 def configure_desktop(ctx: OperationContext) -> None:
-    icons = Path.home() / ".local/share/hearthstone/icons"
-    hicolor = Path.home() / ".local/share/icons/hicolor/256x256/apps"
-    applications = Path.home() / ".local/share/applications"
+    data_root = xdg_data_root()
+    icons = data_root / "hearthstone/icons"
+    hicolor = data_root / "icons/hicolor/256x256/apps"
+    applications = data_root / "applications"
     entries = (
         ("battlenet", "Battle.net", "battlenet", ctx.config.battle_net_exe, "130"),
         (
@@ -108,35 +122,38 @@ StartupNotify=false
 """,
         )
 
-    ctx.run(["kbuildsycoca6", "--noincremental"], check=False)
+    if shutil.which("kbuildsycoca6"):
+        ctx.run(["kbuildsycoca6", "--noincremental"], check=False)
+
+    if shutil.which("update-desktop-database"):
+        ctx.run(["update-desktop-database", str(applications)], check=False)
+
+    if shutil.which("gtk-update-icon-cache") and (data_root / "icons/hicolor").is_dir():
+        ctx.run(["gtk-update-icon-cache", "-q", "-t", str(data_root / "icons/hicolor")], check=False)
 
 
 def configure_kde(
     ctx: OperationContext,
-    game_settings: HearthstoneSettings,
+    app_config: HearthstoneConfig,
     *,
     reload_desktop: bool,
 ) -> None:
-    home = Path.home()
-    script_root = home / ".local/share/kwin/scripts" / KWIN_SCRIPT_ID
+    data_root = xdg_data_root()
+    config_root = xdg_config_root()
+    script_root = data_root / "kwin/scripts" / KWIN_SCRIPT_ID
     ctx.write_json(script_root / "metadata.json", KWIN_METADATA)
     ctx.write_text(
         script_root / "contents/code/main.js",
         render_overlay_script(
-            game_settings.primary_display,
-            start_maximized=game_settings.start_maximized and not game_settings.graphics_fullscreen,
+            app_config.desktop.primary_display,
+            start_maximized=app_config.game.start_maximized
+            and not app_config.game.graphics_fullscreen,
         ),
     )
-    kwinrc = home / ".config/kwinrc"
+    kwinrc = config_root / "kwinrc"
     update_ini_section(ctx, kwinrc, "Plugins", {f"{KWIN_SCRIPT_ID}Enabled": "true"})
 
-    rules_path = home / ".config/kwinrulesrc"
-    legacy_rules = {
-        "hearthstone-overlay-compatible",
-        "hshs-battlenet",
-        "hshs-game",
-        "hshs-tracker",
-    }
+    rules_path = config_root / "kwinrulesrc"
     rule_names = [
         "hearthstone-launcher-console-hidden",
         "hearthstone-battlenet",
@@ -145,15 +162,12 @@ def configure_kde(
     ]
     existing_general = read_ini_section(rules_path, "General")
     raw_order = existing_general.get("Order") or existing_general.get("rules", "")
-    names = [name for name in raw_order.split(",") if name and name not in legacy_rules]
+    names = [name for name in raw_order.split(",") if name]
     for name in rule_names:
         if name not in names:
             names.append(name)
 
     update_ini_section(ctx, rules_path, "General", {"Order": ",".join(names)})
-    for legacy in legacy_rules:
-        remove_ini_section(ctx, rules_path, legacy)
-
     update_ini_section(
         ctx,
         rules_path,
@@ -192,33 +206,38 @@ def configure_kde(
 
         update_ini_section(ctx, rules_path, rule, rule_values)
 
-    ctx.run(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"], check=False)
-    script_path = script_root / "contents/code/main.js"
-    ctx.run(
-        [
-            "qdbus6",
-            "org.kde.KWin",
-            "/Scripting",
-            "org.kde.kwin.Scripting.unloadScript",
-            KWIN_SCRIPT_ID,
-        ],
-        check=False,
-    )
-    ctx.run(
-        [
-            "qdbus6",
-            "org.kde.KWin",
-            "/Scripting",
-            "org.kde.kwin.Scripting.loadScript",
-            str(script_path),
-            KWIN_SCRIPT_ID,
-        ],
-        check=False,
-    )
-    ctx.run(
-        ["qdbus6", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.start"],
-        check=False,
-    )
-    if reload_desktop:
+    if shutil.which("qdbus6"):
         ctx.run(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"], check=False)
-        ctx.run(["systemctl", "--user", "restart", "plasma-plasmashell.service"], check=False)
+        script_path = script_root / "contents/code/main.js"
+        ctx.run(
+            [
+                "qdbus6",
+                "org.kde.KWin",
+                "/Scripting",
+                "org.kde.kwin.Scripting.unloadScript",
+                KWIN_SCRIPT_ID,
+            ],
+            check=False,
+        )
+        ctx.run(
+            [
+                "qdbus6",
+                "org.kde.KWin",
+                "/Scripting",
+                "org.kde.kwin.Scripting.loadScript",
+                str(script_path),
+                KWIN_SCRIPT_ID,
+            ],
+            check=False,
+        )
+        ctx.run(
+            ["qdbus6", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.start"],
+            check=False,
+        )
+
+    if reload_desktop:
+        if shutil.which("qdbus6"):
+            ctx.run(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"], check=False)
+
+        if shutil.which("systemctl"):
+            ctx.run(["systemctl", "--user", "restart", "plasma-plasmashell.service"], check=False)

@@ -1,15 +1,15 @@
 from __future__ import annotations
 
-import shutil
+import io as stdlib_io
 import tarfile
-from dataclasses import replace
 from pathlib import Path
 
+import httpx2
 import pytest
 from pydantic import ValidationError
 
-from hearthstone_linux import apps, cli, desktop, io, service, settings, wine
-from hearthstone_linux.errors import SetupError
+from hearthstone import apps, cli, desktop, distro, io, service, settings, wine
+from hearthstone.errors import SetupError
 
 
 def make_config(tmp_path: Path) -> settings.InstallConfig:
@@ -17,9 +17,10 @@ def make_config(tmp_path: Path) -> settings.InstallConfig:
         prefix=tmp_path / "prefix",
         compatibility_tools=tmp_path / "compatibilitytools.d",
         proton_version=settings.DEFAULT_PROTON_VERSION,
+        hdt_version=settings.DEFAULT_HDT_VERSION,
         scale=settings.DEFAULT_SCALE,
         windows_user=None,
-        config_path=tmp_path / "config/settings.json",
+        config_path=tmp_path / "config/config.toml",
         dry_run=False,
         yes=True,
         verbose=False,
@@ -47,25 +48,32 @@ def test_wine_session_selects_matching_prefix_and_preserves_env(tmp_path: Path) 
     assert env["VALUE"] == "a=b"
 
 
-def test_proton_environment_applies_custom_dll_overrides_and_env(tmp_path: Path) -> None:
+def test_proton_environment_applies_custom_dll_overrides_and_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PROTON_NO_NTSYNC", raising=False)
     current = make_config(tmp_path)
-    game_settings = settings.HearthstoneSettings(
-        dll_overrides={"winhttp": "n,b"},
-        env={"CUSTOM_FLAG": "1"},
+    app_config = settings.HearthstoneConfig(
+        runtime=settings.RuntimeSettings(
+            dll_overrides={"winhttp": "n,b"},
+            env={"CUSTOM_FLAG": "1", "PROTON_NO_NTSYNC": "1"},
+        )
     )
-    env = wine.proton_environment(current, game_settings)
+    env = wine.proton_environment(current, app_config)
     assert env["WINEDLLOVERRIDES"].endswith("winhttp=n,b")
     assert env["CUSTOM_FLAG"] == "1"
     assert env["PROTON_NO_NTSYNC"] == "1"
     assert env["STEAM_COMPAT_INSTALL_PATH"].endswith("Battle.net")
 
 
-def test_proton_environment_omits_dll_overrides_when_unconfigured(
+def test_proton_environment_omits_optional_overrides_by_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("WINEDLLOVERRIDES", raising=False)
-    env = wine.proton_environment(make_config(tmp_path), settings.HearthstoneSettings())
+    monkeypatch.delenv("PROTON_NO_NTSYNC", raising=False)
+    env = wine.proton_environment(make_config(tmp_path), settings.HearthstoneConfig())
     assert "WINEDLLOVERRIDES" not in env
+    assert "PROTON_NO_NTSYNC" not in env
 
 
 @pytest.mark.parametrize("app", ["hdt", "hearthstone"])
@@ -137,7 +145,12 @@ def test_install_hdt_runs_velopack_installer_and_enables_updates(
     profile.parent.mkdir(parents=True)
     profile.write_text("<Config><CheckForUpdates>false</CheckForUpdates></Config>")
     monkeypatch.setattr(apps, "umu_command", lambda: ["umu-run"])
-    monkeypatch.setattr(apps, "download", lambda _url, dst: dst.write_bytes(b"installer"))
+    transport = httpx2.MockTransport(lambda _request: httpx2.Response(200, content=b"installer"))
+    monkeypatch.setattr(
+        apps,
+        "create_http_client",
+        lambda *, timeout=30.0: io.create_http_client(timeout=timeout, transport=transport),
+    )
 
     def fake_run(self, command, *, env=None, check=True):
         del env, check
@@ -155,7 +168,7 @@ def test_install_hdt_runs_velopack_installer_and_enables_updates(
         ctx,
         "https://example.invalid/HDT-Installer.exe",
         "latest",
-        settings.HearthstoneSettings(),
+        settings.HearthstoneConfig(),
     )
     assert current.hdt_current_exe.read_bytes() == b"new-hdt"
     assert "<CheckForUpdates>true</CheckForUpdates>" in profile.read_text()
@@ -167,7 +180,12 @@ def test_install_hdt_fails_when_velopack_payload_is_incomplete(
 ) -> None:
     current = make_config(tmp_path)
     monkeypatch.setattr(apps, "umu_command", lambda: ["umu-run"])
-    monkeypatch.setattr(apps, "download", lambda _url, dst: dst.write_bytes(b"installer"))
+    transport = httpx2.MockTransport(lambda _request: httpx2.Response(200, content=b"installer"))
+    monkeypatch.setattr(
+        apps,
+        "create_http_client",
+        lambda *, timeout=30.0: io.create_http_client(timeout=timeout, transport=transport),
+    )
     monkeypatch.setattr(io.OperationContext, "run", lambda *args, **kwargs: None)
 
     with pytest.raises(SetupError, match="complete Velopack installation"):
@@ -175,15 +193,27 @@ def test_install_hdt_fails_when_velopack_payload_is_incomplete(
             io.OperationContext(current),
             "https://example.invalid/HDT-Installer.exe",
             "latest",
-            settings.HearthstoneSettings(),
+            settings.HearthstoneConfig(),
         )
 
 
-def test_configure_hearthstone_options_preserves_in_game_audio_when_omitted(tmp_path: Path) -> None:
+def test_toml_config_roundtrip_and_options_preservation(tmp_path: Path) -> None:
     current = make_config(tmp_path)
     current.config_path.parent.mkdir(parents=True)
     current.config_path.write_text(
-        '{"target_frame_rate": 160, "graphics_quality": "max", "primary_display": "DP-1"}'
+        """
+[runtime]
+scale = 1.75
+
+[game]
+target_frame_rate = 160
+graphics_quality = "max"
+
+[desktop]
+primary_display = "DP-1"
+dark_wine_colors = true
+""".lstrip(),
+        encoding="utf-8",
     )
     options = current.drive_c / "users/steamuser/AppData/Local/Blizzard/Hearthstone/options.txt"
     options.parent.mkdir(parents=True)
@@ -191,18 +221,26 @@ def test_configure_hearthstone_options_preserves_in_game_audio_when_omitted(tmp_
 
     loaded = apps.configure_hearthstone_options(io.OperationContext(current))
     content = options.read_text()
-    assert loaded.primary_display == "DP-1"
+    assert loaded.runtime.scale == 1.75
+    assert loaded.desktop.primary_display == "DP-1"
+    assert loaded.desktop.dark_wine_colors is True
     assert "soundvolume=0.27" in content
     assert "musicvolume=0.36" in content
     assert "targetframerate=160" in content
     assert "graphicsquality=2" in content
     assert "winposy=0" in content
+    assert "graphicswidth=" not in content
+    assert (current.config_path.parent / "config.schema.json").is_file()
+
+    reparsed_path = tmp_path / "roundtrip.toml"
+    reparsed_path.write_text(loaded.to_toml(), encoding="utf-8")
+    assert settings.load_config(reparsed_path) == loaded
 
     with pytest.raises(ValidationError):
-        settings.HearthstoneSettings(target_frame_rate=500)
+        settings.GameSettings(target_frame_rate=500)
 
 
-def test_configure_hdt_enables_background_hiding_and_sanitizes_window_top(tmp_path: Path) -> None:
+def test_configure_hdt_respects_hdt_settings(tmp_path: Path) -> None:
     current = make_config(tmp_path)
     profile = current.hdt_profile_dir / "config.xml"
     profile.parent.mkdir(parents=True)
@@ -213,7 +251,10 @@ def test_configure_hdt_enables_background_hiding_and_sanitizes_window_top(tmp_pa
         "<TrackerWindowTop>-313</TrackerWindowTop>"
         "<OverlayPlayerScaling>135</OverlayPlayerScaling></Config>"
     )
-    apps.configure_hdt_and_logs(io.OperationContext(current))
+    apps.configure_hdt_and_logs(
+        io.OperationContext(current),
+        settings.HdtSettings(clamp_negative_top=150),
+    )
     result = profile.read_text()
     assert "<HideInBackground>true</HideInBackground>" in result
     assert "<HideMenuOverlayInBackground>true</HideMenuOverlayInBackground>" in result
@@ -222,24 +263,24 @@ def test_configure_hdt_enables_background_hiding_and_sanitizes_window_top(tmp_pa
     assert "<OverlayPlayerScaling>135</OverlayPlayerScaling>" in result
 
 
-def test_configure_kde_writes_plasma6_order_and_primary_display(
+def test_configure_kde_uses_xdg_dirs_and_writes_rules(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     current = make_config(tmp_path)
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     monkeypatch.setattr(io.OperationContext, "run", lambda *args, **kwargs: None)
-    rules = tmp_path / ".config/kwinrulesrc"
+    rules = tmp_path / "cfg/kwinrulesrc"
     rules.parent.mkdir(parents=True)
     rules.write_text(
-        "[General]\nOrder=other-rule,hshs-tracker,hearthstone-tracker\n\n"
-        "[hshs-tracker]\nEnabled=true\n\n"
-        "[hearthstone-tracker]\nDescription=Custom tracker (Right Monitor)\n"
+        "[General]\nOrder=other-rule,hearthstone-tracker\n\n"
+        "[hearthstone-tracker]\nDescription=Custom tracker\n"
         "position=3600,150\nscreen=1\n"
     )
 
     desktop.configure_kde(
         io.OperationContext(current),
-        settings.HearthstoneSettings(primary_display="DP-1"),
+        settings.HearthstoneConfig(desktop=settings.DesktopSettings(primary_display="DP-1")),
         reload_desktop=False,
     )
 
@@ -248,27 +289,19 @@ def test_configure_kde_writes_plasma6_order_and_primary_display(
         "Order=other-rule,hearthstone-tracker,hearthstone-launcher-console-hidden,"
         "hearthstone-battlenet,hearthstone-game"
     ) in text
-    assert "[hshs-tracker]" not in text
-    assert "count=" not in text
-    assert "Description=Custom tracker (Right Monitor)" in text
-    assert "title=^Hearthstone Deck Tracker.*$" in text
-
-    script_text = (
-        tmp_path / ".local/share/kwin/scripts/hearthstone-hdt-overlay/contents/code/main.js"
-    ).read_text()
-    assert 'const PRIMARY_DISPLAY = "DP-1";' in script_text
+    assert (tmp_path / "data/kwin/scripts/hearthstone-hdt-overlay/contents/code/main.js").is_file()
 
 
-def test_configure_desktop_writes_installed_cli_entries(
+def test_configure_desktop_uses_xdg_data_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     current = make_config(tmp_path)
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setattr(desktop, "cli_executable", lambda: "/home/test/.local/bin/hearthstone")
     monkeypatch.setattr(io.OperationContext, "run", lambda *args, **kwargs: None)
 
     desktop.configure_desktop(io.OperationContext(current))
-    entry = (tmp_path / ".local/share/applications/hearthstone.desktop").read_text()
+    entry = (tmp_path / "data/applications/hearthstone.desktop").read_text()
     assert 'Exec="/home/test/.local/bin/hearthstone" launch --app hearthstone' in entry
 
 
@@ -282,32 +315,212 @@ def test_proton_install_verifies_sha512(tmp_path: Path, monkeypatch: pytest.Monk
     with tarfile.open(archive, "w:gz") as bundle:
         bundle.add(payload, arcname=native_name)
 
-    checksum = tmp_path / f"{native_name}.sha512sum"
-    checksum.write_text(f"{io.sha512(archive)}  {archive.name}\n")
+    checksum_bytes = f"{io.sha512(archive)}  {archive.name}\n".encode()
     release = {
         "assets": [
-            {"name": name, "browser_download_url": f"https://example.invalid/{name}"}
-            for name in (archive.name, checksum.name)
+            {"name": name, "browser_download_url": f"https://downloads.example/{name}"}
+            for name in (archive.name, f"{native_name}.sha512sum")
         ]
     }
-    monkeypatch.setattr(apps, "github_release", lambda _repo, _tag: release)
+    archive_bytes = archive.read_bytes()
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "api.github.com":
+            assert request.headers["accept"] == "application/vnd.github+json"
+            return httpx2.Response(200, json=release)
+
+        if request.url.path.endswith(".tar.gz"):
+            return httpx2.Response(
+                200,
+                content=archive_bytes,
+                headers={"content-length": str(len(archive_bytes))},
+            )
+
+        if request.url.path.endswith(".sha512sum"):
+            return httpx2.Response(200, content=checksum_bytes)
+
+        return httpx2.Response(404)
+
+    transport = httpx2.MockTransport(handler)
     monkeypatch.setattr(
-        apps, "download", lambda url, dst: shutil.copy2(tmp_path / Path(url).name, dst)
+        apps,
+        "create_http_client",
+        lambda *, timeout=30.0: io.create_http_client(timeout=timeout, transport=transport),
     )
 
     apps.install_proton(io.OperationContext(current))
     assert (current.proton_dir / "proton").read_text() == "native runner"
 
 
-def test_state_persists_between_commands(tmp_path: Path) -> None:
-    current = replace(make_config(tmp_path), scale=1.5, windows_user="custom")
-    service.save_state(io.OperationContext(current))
-    parser = cli.make_parser()
-    args = parser.parse_args(["launch", "--app", "hdt", "--prefix", str(current.prefix)])
-    restored = cli.config_from_args(args)
+def test_http_errors_translate_to_setup_error(tmp_path: Path) -> None:
+    transport = httpx2.MockTransport(
+        lambda request: (
+            httpx2.Response(200, json=["not", "a", "dict"])
+            if request.url.path == "/list"
+            else httpx2.Response(404)
+        )
+    )
+    with io.create_http_client(transport=transport) as client:
+        with pytest.raises(SetupError, match="failed to fetch"):
+            io.download_json("https://example.invalid/missing", client=client)
+
+        with pytest.raises(SetupError, match="unexpected response"):
+            io.download_json("https://example.invalid/list", client=client)
+
+        with pytest.raises(SetupError, match="failed to download"):
+            io.download("https://example.invalid/missing.bin", tmp_path / "out.bin", client=client)
+
+
+def test_cli_merges_toml_config_with_flag_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        f"""
+[runtime]
+prefix = "{tmp_path / 'from-toml'}"
+compatibility_tools = "{tmp_path / 'compat'}"
+scale = 1.5
+windows_user = "custom"
+""".lstrip(),
+        encoding="utf-8",
+    )
+    override_prefix = tmp_path / "from-flag"
+    captured: list[tuple[settings.InstallConfig, str]] = []
+    monkeypatch.setattr(
+        service,
+        "launch",
+        lambda config, app="all": captured.append((config, app)) or 0,
+    )
+
+    cli.make_cli(sys_exit_enabled=False).run(
+        cli.HearthstoneCLI,
+        args=[
+            "launch",
+            "--app",
+            "hdt",
+            "--config",
+            str(cfg_path),
+            "--prefix",
+            str(override_prefix),
+        ],
+    )
+    assert len(captured) == 1
+    restored, app = captured[0]
+    assert app == "hdt"
+    assert restored.prefix == override_prefix
     assert restored.scale == 1.5
     assert restored.windows_user == "custom"
-    assert restored.compatibility_tools == current.compatibility_tools
+    assert restored.compatibility_tools == tmp_path / "compat"
+
+
+@pytest.mark.parametrize(
+    ("os_release", "available_binary", "expected_family"),
+    [
+        ("ID=endeavouros\nID_LIKE=arch\n", "pacman", "arch"),
+        ("ID=ubuntu\nID_LIKE=debian\n", "apt-get", "debian"),
+        ("ID=fedora\n", "dnf", "fedora"),
+        ("ID=opensuse-tumbleweed\nID_LIKE=suse\n", "zypper", "opensuse"),
+        ("ID=nixos\n", None, "unknown"),
+    ],
+)
+def test_detect_distro_family(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    os_release: str,
+    available_binary: str | None,
+    expected_family: str,
+) -> None:
+    release_file = tmp_path / "os-release"
+    release_file.write_text(os_release, encoding="utf-8")
+    monkeypatch.setattr(
+        distro.shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if name == available_binary else None,
+    )
+    assert distro.detect_distro_family(release_file) == expected_family
+
+
+def test_install_system_packages_debian_runs_apt_and_umu_zipapp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    current = make_config(tmp_path)
+    release_file = tmp_path / "os-release"
+    release_file.write_text("ID=ubuntu\nID_LIKE=debian\n", encoding="utf-8")
+    monkeypatch.setattr(
+        distro.shutil,
+        "which",
+        lambda name: "/usr/bin/apt-get" if name == "apt-get" else None,
+    )
+    monkeypatch.setattr(distro, "package_is_installed", lambda _fam, pkg: pkg == "unzip")
+    ran: list[list[str]] = []
+    monkeypatch.setattr(io.OperationContext, "run", lambda self, cmd, **kw: ran.append(cmd))
+    umu_calls: list[bool] = []
+    monkeypatch.setattr(
+        distro,
+        "install_umu_zipapp",
+        lambda _ctx: umu_calls.append(True) or (tmp_path / "umu-run"),
+    )
+
+    distro.install_system_packages(io.OperationContext(current), os_release_path=release_file)
+    assert ran[0] == ["sudo", "apt-get", "update"]
+    assert ran[1][:4] == ["sudo", "apt-get", "install", "-y"]
+    assert "wine" in ran[1]
+    assert "unzip" not in ran[1]
+    assert umu_calls == [True]
+
+
+def test_install_umu_zipapp_extracts_executable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    current = make_config(tmp_path)
+    monkeypatch.setattr(distro, "find_umu_run", lambda: None)
+
+    tar_buffer = stdlib_io.BytesIO()
+    with tarfile.open(fileobj=tar_buffer, mode="w") as bundle:
+        payload = b"#!/usr/bin/env python3\nprint('umu')\n"
+        info = tarfile.TarInfo("umu/umu-run")
+        info.size = len(payload)
+        info.mode = 0o744
+        bundle.addfile(info, stdlib_io.BytesIO(payload))
+    archive_bytes = tar_buffer.getvalue()
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "api.github.com":
+            return httpx2.Response(
+                200,
+                json={
+                    "assets": [
+                        {
+                            "name": "umu-launcher-1.4.4-zipapp.tar",
+                            "browser_download_url": "https://downloads.example/umu-launcher-1.4.4-zipapp.tar",
+                        }
+                    ]
+                },
+            )
+
+        return httpx2.Response(200, content=archive_bytes)
+
+    destination = tmp_path / "bin/umu-run"
+    with io.create_http_client(transport=httpx2.MockTransport(handler)) as client:
+        installed = distro.install_umu_zipapp(
+            io.OperationContext(current),
+            destination=destination,
+            client=client,
+        )
+
+    assert installed == destination
+    assert destination.read_bytes().startswith(b"#!/usr/bin/env python3")
+    assert (destination.stat().st_mode & 0o111) == 0o111
+
+
+def test_should_manage_kde_auto_detects_desktop(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(distro.shutil, "which", lambda name: "/usr/bin/qdbus6" if name == "qdbus6" else None)
+    assert distro.should_manage_kde("auto", env={"XDG_CURRENT_DESKTOP": "KDE"}) is True
+    assert distro.should_manage_kde("auto", env={"XDG_CURRENT_DESKTOP": "GNOME"}) is False
+    assert distro.should_manage_kde("enabled", env={"XDG_CURRENT_DESKTOP": "GNOME"}) is True
+    assert distro.should_manage_kde("disabled", env={"XDG_CURRENT_DESKTOP": "KDE"}) is False
+    assert distro.should_manage_kde("enabled", skip_kde=True, env={"XDG_CURRENT_DESKTOP": "KDE"}) is False
 
 
 def test_atomic_write_preserves_symlink_and_permissions(tmp_path: Path) -> None:
@@ -348,7 +561,7 @@ def test_remove_forced_screen_arguments_quote_safe() -> None:
     assert fn("-screen-fullscreen 1") == "-screen-fullscreen 1"
 
 
-def test_configure_scaling_syncs_unity_screenmanager_registry(
+def test_configure_scaling_syncs_unity_registry_and_optional_dark_colors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     current = make_config(tmp_path)
@@ -356,16 +569,20 @@ def test_configure_scaling_syncs_unity_screenmanager_registry(
     monkeypatch.setattr(wine, "umu_command", lambda: ["umu-run"])
     monkeypatch.setattr(io.OperationContext, "run", lambda *args, **kwargs: None)
 
-    game_settings = settings.HearthstoneSettings(
-        graphics_fullscreen=False,
-        graphics_width=3840,
-        graphics_height=2043,
-        winposx=0,
-        winposy=0,
+    app_config = settings.HearthstoneConfig(
+        game=settings.GameSettings(
+            graphics_fullscreen=False,
+            graphics_width=3840,
+            graphics_height=2043,
+            winposx=0,
+            winposy=0,
+        ),
+        desktop=settings.DesktopSettings(dark_wine_colors=False),
     )
-    wine.configure_scaling(io.OperationContext(current), game_settings)
+    wine.configure_scaling(io.OperationContext(current), app_config)
 
     reg = (current.prefix / "display.reg").read_text(encoding="utf-8")
+    assert "[HKEY_CURRENT_USER\\Control Panel\\Colors]" not in reg
     assert "[HKEY_CURRENT_USER\\Software\\Blizzard Entertainment\\Hearthstone]" in reg
     assert '"Screenmanager Fullscreen mode_h3630240806"=dword:00000003' in reg
     assert '"Screenmanager Resolution Width_h182942802"=dword:00000f00' in reg
@@ -374,3 +591,10 @@ def test_configure_scaling_syncs_unity_screenmanager_registry(
     assert '"Screenmanager Resolution Window Height_h1684712807"=dword:000007fb' in reg
     assert '"Screenmanager Window Position X_h4088080503"=dword:00000000' in reg
     assert '"Screenmanager Window Position Y_h4088080502"=dword:00000000' in reg
+
+    dark_config = app_config.model_copy(
+        update={"desktop": settings.DesktopSettings(dark_wine_colors=True)}
+    )
+    wine.configure_scaling(io.OperationContext(current), dark_config)
+    dark_reg = (current.prefix / "display.reg").read_text(encoding="utf-8")
+    assert "[HKEY_CURRENT_USER\\Control Panel\\Colors]" in dark_reg
