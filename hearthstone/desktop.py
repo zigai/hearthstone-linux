@@ -14,6 +14,7 @@ from hearthstone.io import (
     read_ini_section,
     update_ini_section,
 )
+from hearthstone.overlay_helper import OVERLAY_DBUS_SERVICE
 from hearthstone.settings import HearthstoneConfig
 
 KWIN_SCRIPT_ID = "hearthstone-hdt-overlay"
@@ -27,7 +28,7 @@ KWIN_METADATA: dict[str, Any] = {
         "Id": KWIN_SCRIPT_ID,
         "License": "MIT",
         "Name": "Hearthstone HDT Overlay Compatibility",
-        "Version": "2.1",
+        "Version": "2.2",
     },
     "X-Plasma-API": "javascript",
 }
@@ -43,6 +44,15 @@ def xdg_config_root() -> Path:
 
 def kwin_script_path() -> Path:
     return xdg_data_root() / "kwin/scripts" / KWIN_SCRIPT_ID / "contents/code/main.js"
+
+
+def dbus_service_path() -> Path:
+    return xdg_data_root() / "dbus-1/services" / f"{OVERLAY_DBUS_SERVICE}.service"
+
+
+def render_dbus_service(executable: str) -> str:
+    command = f'"{executable}"' if " " in executable else executable
+    return f"[D-BUS Service]\nName={OVERLAY_DBUS_SERVICE}\nExec={command} overlay-helper\n"
 
 
 def render_overlay_script(primary_display: str | None, *, start_maximized: bool = True) -> str:
@@ -129,7 +139,9 @@ StartupNotify=false
         ctx.run(["update-desktop-database", str(applications)], check=False)
 
     if shutil.which("gtk-update-icon-cache") and (data_root / "icons/hicolor").is_dir():
-        ctx.run(["gtk-update-icon-cache", "-q", "-t", str(data_root / "icons/hicolor")], check=False)
+        ctx.run(
+            ["gtk-update-icon-cache", "-q", "-t", str(data_root / "icons/hicolor")], check=False
+        )
 
 
 def configure_kde(
@@ -150,6 +162,7 @@ def configure_kde(
             and not app_config.game.graphics_fullscreen,
         ),
     )
+    ctx.write_text(dbus_service_path(), render_dbus_service(cli_executable()))
     kwinrc = config_root / "kwinrc"
     update_ini_section(ctx, kwinrc, "Plugins", {f"{KWIN_SCRIPT_ID}Enabled": "true"})
 
@@ -207,6 +220,15 @@ def configure_kde(
         update_ini_section(ctx, rules_path, rule, rule_values)
 
     if shutil.which("qdbus6"):
+        ctx.run(
+            [
+                "qdbus6",
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus.ReloadConfig",
+            ],
+            check=False,
+        )
         ctx.run(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"], check=False)
         script_path = script_root / "contents/code/main.js"
         ctx.run(

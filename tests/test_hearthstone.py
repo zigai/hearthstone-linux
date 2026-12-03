@@ -8,7 +8,7 @@ import httpx2
 import pytest
 from pydantic import ValidationError
 
-from hearthstone import apps, cli, desktop, distro, io, service, settings, wine
+from hearthstone import apps, cli, desktop, distro, io, overlay_helper, service, settings, wine
 from hearthstone.errors import SetupError
 
 
@@ -290,6 +290,13 @@ def test_configure_kde_uses_xdg_dirs_and_writes_rules(
         "hearthstone-battlenet,hearthstone-game"
     ) in text
     assert (tmp_path / "data/kwin/scripts/hearthstone-hdt-overlay/contents/code/main.js").is_file()
+    dbus_service = (
+        tmp_path / f"data/dbus-1/services/{overlay_helper.OVERLAY_DBUS_SERVICE}.service"
+    )
+    assert dbus_service.is_file()
+    dbus_text = dbus_service.read_text(encoding="utf-8")
+    assert f"Name={overlay_helper.OVERLAY_DBUS_SERVICE}" in dbus_text
+    assert "overlay-helper" in dbus_text
 
 
 def test_configure_desktop_uses_xdg_data_dir(
@@ -378,8 +385,8 @@ def test_cli_merges_toml_config_with_flag_overrides(
     cfg_path.write_text(
         f"""
 [runtime]
-prefix = "{tmp_path / 'from-toml'}"
-compatibility_tools = "{tmp_path / 'compat'}"
+prefix = "{tmp_path / "from-toml"}"
+compatibility_tools = "{tmp_path / "compat"}"
 scale = 1.5
 windows_user = "custom"
 """.lstrip(),
@@ -515,12 +522,17 @@ def test_install_umu_zipapp_extracts_executable(
 
 
 def test_should_manage_kde_auto_detects_desktop(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(distro.shutil, "which", lambda name: "/usr/bin/qdbus6" if name == "qdbus6" else None)
+    monkeypatch.setattr(
+        distro.shutil, "which", lambda name: "/usr/bin/qdbus6" if name == "qdbus6" else None
+    )
     assert distro.should_manage_kde("auto", env={"XDG_CURRENT_DESKTOP": "KDE"}) is True
     assert distro.should_manage_kde("auto", env={"XDG_CURRENT_DESKTOP": "GNOME"}) is False
     assert distro.should_manage_kde("enabled", env={"XDG_CURRENT_DESKTOP": "GNOME"}) is True
     assert distro.should_manage_kde("disabled", env={"XDG_CURRENT_DESKTOP": "KDE"}) is False
-    assert distro.should_manage_kde("enabled", skip_kde=True, env={"XDG_CURRENT_DESKTOP": "KDE"}) is False
+    assert (
+        distro.should_manage_kde("enabled", skip_kde=True, env={"XDG_CURRENT_DESKTOP": "KDE"})
+        is False
+    )
 
 
 def test_atomic_write_preserves_symlink_and_permissions(tmp_path: Path) -> None:
@@ -598,3 +610,32 @@ def test_configure_scaling_syncs_unity_registry_and_optional_dark_colors(
     wine.configure_scaling(io.OperationContext(current), dark_config)
     dark_reg = (current.prefix / "display.reg").read_text(encoding="utf-8")
     assert "[HKEY_CURRENT_USER\\Control Panel\\Colors]" in dark_reg
+
+
+def test_overlay_helper_window_matching_and_pid_parsing() -> None:
+    assert overlay_helper.parse_pid_argument("2590322") == 2590322
+    assert overlay_helper.parse_pid_argument(42.0) == 42
+    assert overlay_helper.parse_pid_argument("") is None
+    assert overlay_helper.parse_pid_argument("0") is None
+    assert overlay_helper.parse_pid_argument("-5") is None
+    assert overlay_helper.parse_pid_argument("not-a-pid") is None
+    assert overlay_helper.parse_pid_argument(True) is None
+
+    base = {
+        "override_redirect": True,
+        "map_state": overlay_helper.IS_VIEWABLE,
+        "width": 3838,
+        "height": 2042,
+        "wm_class": "steam_app_default steam_app_default",
+        "window_pid": 2590322,
+        "target_pid": 2590322,
+    }
+    assert overlay_helper.is_matching_overlay(**base) is True
+    assert overlay_helper.is_matching_overlay(**{**base, "target_pid": None}) is True
+    assert overlay_helper.is_matching_overlay(**{**base, "override_redirect": False}) is False
+    assert overlay_helper.is_matching_overlay(**{**base, "map_state": 0}) is False
+    assert overlay_helper.is_matching_overlay(**{**base, "width": 200}) is False
+    assert overlay_helper.is_matching_overlay(**{**base, "height": 100}) is False
+    assert overlay_helper.is_matching_overlay(**{**base, "wm_class": "xembedsniproxy"}) is False
+    assert overlay_helper.is_matching_overlay(**{**base, "wm_class": ""}) is False
+    assert overlay_helper.is_matching_overlay(**{**base, "target_pid": 9999}) is False

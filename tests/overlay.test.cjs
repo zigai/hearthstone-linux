@@ -6,10 +6,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-const template = readFileSync(
-    path.join(__dirname, "../hearthstone/assets/overlay.js"),
-    "utf8",
-);
+const template = readFileSync(path.join(__dirname, "../hearthstone/assets/overlay.js"), "utf8");
 
 function renderScript({ primaryDisplay = "DP-1", startMaximized = true } = {}) {
     return template
@@ -89,6 +86,7 @@ function host(
 ) {
     const list = [...windows];
     const stack = stackingOrder ? [...stackingOrder] : null;
+    const dbusCalls = [];
     const workspace = {
         activeWindow,
         screens,
@@ -99,16 +97,21 @@ function host(
         windowAdded: signal(),
         windowRemoved: signal(),
         windowActivated: signal(),
+        stackingOrderChanged: signal(),
         currentDesktopChanged: signal(),
         clientArea: maximizeArea ? () => maximizeArea : undefined,
     };
     const KWin = { MaximizeArea: 2 };
+    const callDBus = (...args) => {
+        dbusCalls.push(args);
+    };
     vm.runInNewContext(
         renderScript({ primaryDisplay, startMaximized }),
-        { workspace, KWin },
+        { workspace, KWin, callDBus },
         { filename: "overlay.js", timeout: 1000 },
     );
     return {
+        dbusCalls,
         add(window) {
             list.push(window);
             if (stack) stack.push(window);
@@ -128,6 +131,7 @@ function host(
         setStackingOrder(nextStack) {
             if (!stack) return;
             stack.splice(0, stack.length, ...nextStack);
+            workspace.stackingOrderChanged.emit();
         },
         close(window) {
             list.splice(list.indexOf(window), 1);
@@ -211,35 +215,80 @@ test("unmanaged override-redirect Wine overlay hides via opacity when covered or
     }).window;
 
     // Browser is stacked above Hearthstone on DP-1 while unmanaged overlay sits on top of everything.
-    const desktop = host(
-        [tracker, game, browser, unmanagedOverlay],
-        browser,
-        {
-            screens: [dp1, dp3],
-            stackingOrder: [tracker, game, browser, unmanagedOverlay],
-        },
-    );
+    const desktop = host([tracker, game, browser, unmanagedOverlay], browser, {
+        screens: [dp1, dp3],
+        stackingOrder: [tracker, game, browser, unmanagedOverlay],
+    });
     assert.equal(unmanagedOverlay.opacity, 0);
+    assert.deepEqual(desktop.dbusCalls, [
+        [
+            "io.github.hearthstone_linux.Overlay",
+            "/Overlay",
+            "io.github.hearthstone_linux.Overlay",
+            "SetInputEnabled",
+            false,
+            "20",
+        ],
+    ]);
 
-    // Focusing tracker on another monitor while browser STILL covers Hearthstone keeps overlay hidden.
+    // Focusing tracker on another monitor while browser STILL covers Hearthstone keeps overlay hidden
+    // without emitting redundant D-Bus calls.
     desktop.activate(tracker);
     assert.equal(unmanagedOverlay.opacity, 0);
+    assert.equal(desktop.dbusCalls.length, 1);
 
-    // Focusing Hearthstone uncovers it and restores overlay opacity.
+    // Focusing Hearthstone uncovers it and restores overlay opacity and input.
     desktop.activate(game);
     assert.equal(unmanagedOverlay.opacity, 1);
+    assert.equal(desktop.dbusCalls.at(-1)[4], true);
 
     // Focusing tracker on right monitor while Hearthstone is uncovered keeps overlay visible.
     desktop.activate(tracker);
     assert.equal(unmanagedOverlay.opacity, 1);
+    assert.equal(desktop.dbusCalls.length, 2);
 
-    // Minimizing Hearthstone hides the overlay immediately.
+    // Raising browser above Hearthstone via stacking order alone hides and disables input immediately.
+    desktop.setStackingOrder([tracker, game, browser, unmanagedOverlay]);
+    assert.equal(unmanagedOverlay.opacity, 0);
+    assert.equal(desktop.dbusCalls.at(-1)[4], false);
+
+    // Restoring Hearthstone on top restores visibility and input.
+    desktop.setStackingOrder([tracker, browser, game, unmanagedOverlay]);
+    assert.equal(unmanagedOverlay.opacity, 1);
+    assert.equal(desktop.dbusCalls.at(-1)[4], true);
+
+    // Minimizing Hearthstone hides the overlay and disables input immediately.
     game.minimized = true;
     assert.equal(unmanagedOverlay.opacity, 0);
+    assert.equal(desktop.dbusCalls.at(-1)[4], false);
 
-    // Restoring Hearthstone makes it visible again.
+    // Replacing the unmanaged overlay while covered immediately disables input on the new window.
+    desktop.close(unmanagedOverlay);
+    const replacementOverlay = windowFixture("", 99, {
+        managed: false,
+        resourceClass: "steam_app_default",
+        output: dp1,
+        frameGeometry: { x: 1271, y: 498, width: 2259, height: 1202 },
+    }).window;
+    desktop.add(replacementOverlay);
+    assert.equal(replacementOverlay.opacity, 0);
+    assert.deepEqual(desktop.dbusCalls.at(-1).slice(4), [false, "99"]);
+
+    // Restoring Hearthstone makes it visible and interactive again.
     game.minimized = false;
-    assert.equal(unmanagedOverlay.opacity, 1);
+    assert.equal(replacementOverlay.opacity, 1);
+    assert.deepEqual(desktop.dbusCalls.at(-1).slice(4), [true, "99"]);
+});
+
+test("does not invoke D-Bus overlay helper when no unmanaged overlay exists", () => {
+    const dp1 = { name: "DP-1", geometry: { x: 0, y: 0, width: 2200, height: 1200 } };
+    const browser = windowFixture("Browser", 30, {
+        resourceClass: "firefox",
+        output: dp1,
+    }).window;
+    const desktop = host([browser], browser, { screens: [dp1] });
+    desktop.activate(browser);
+    assert.deepEqual(desktop.dbusCalls, []);
 });
 
 test("managed overlay hides when game is minimized or covered on same display, stays visible when focusing another monitor", () => {

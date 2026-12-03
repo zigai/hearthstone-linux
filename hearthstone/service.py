@@ -14,7 +14,12 @@ from hearthstone.apps import (
     install_proton,
     write_launcher,
 )
-from hearthstone.desktop import configure_desktop, configure_kde, kwin_script_path
+from hearthstone.desktop import (
+    configure_desktop,
+    configure_kde,
+    dbus_service_path,
+    kwin_script_path,
+)
 from hearthstone.distro import find_umu_run, install_system_packages, should_manage_kde
 from hearthstone.errors import SetupError
 from hearthstone.io import OperationContext
@@ -273,6 +278,7 @@ def verify(config: InstallConfig, *, skip_kde: bool = False) -> int:
     }
     if should_manage_kde(app_config.desktop.kde, skip_kde=skip_kde):
         checks["KWin overlay script"] = kwin_script_path().is_file()
+        checks["Overlay input helper D-Bus service"] = dbus_service_path().is_file()
 
     for name, passed in checks.items():
         status = "ok" if passed else "missing"

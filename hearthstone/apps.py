@@ -118,9 +118,7 @@ def install_proton(ctx: OperationContext) -> None:
         raise SetupError(f"archive did not create {config.proton_dir}")
 
 
-def install_battle_net(
-    ctx: OperationContext, url: str, app_config: HearthstoneConfig
-) -> None:
+def install_battle_net(ctx: OperationContext, url: str, app_config: HearthstoneConfig) -> None:
     if ctx.config.battle_net_exe.is_file():
         ctx.announce("Battle.net already installed")
         return
@@ -254,9 +252,7 @@ def install_hdt(
 
 def configure_hdt_and_logs(ctx: OperationContext, hdt_settings: HdtSettings) -> None:
     user = ctx.config.resolved_windows_user
-    log_path = (
-        ctx.config.drive_c / "users" / user / "AppData/Local/Blizzard/Hearthstone/log.config"
-    )
+    log_path = ctx.config.drive_c / "users" / user / "AppData/Local/Blizzard/Hearthstone/log.config"
     ctx.write_text(log_path, LOG_CONFIG)
     config_path = ctx.config.hdt_profile_dir / "config.xml"
     if not config_path.exists():

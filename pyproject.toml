@@ -35,15 +35,8 @@ hearthstone = "hearthstone.cli:main"
 [project.optional-dependencies]
 dev = ["pytest>=9.1.1", "coverage>=7.16.0", "ruff==0.16.10", "pyrefly>=1.2.0", "rattle-lint>=3.4.0"]
 
-
 [dependency-groups]
-dev = [
-    "pytest>=9.1.1",
-    "coverage>=7.16.0",
-    "ruff==0.16.10",
-    "pyrefly>=1.2.0",
-    "rattle-lint>=3.4.0",
-]
+dev = ["pytest>=9.1.1", "coverage>=7.16.0", "ruff==0.16.10", "pyrefly>=1.2.0", "rattle-lint>=3.4.0"]
 
 [tool.uv]
 default-groups = ["dev"]
@@ -51,7 +44,6 @@ default-groups = ["dev"]
 Repository = "https://github.com/zigai/hearthstone-linux"
 Issues = "https://github.com/zigai/hearthstone-linux/issues"
 Homepage = "https://github.com/zigai/hearthstone-linux"
-
 
 [build-system]
 requires = ["uv_build>=0.12.3,<0.13.0"]

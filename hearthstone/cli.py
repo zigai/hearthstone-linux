@@ -7,7 +7,7 @@ from typing import Literal
 
 from interfacy import ExecutableFlag, Interfacy
 
-from hearthstone import service
+from hearthstone import overlay_helper, service
 from hearthstone.errors import SetupError
 from hearthstone.settings import (
     APP_VERSION,
@@ -213,6 +213,14 @@ class HearthstoneCLI:
             print(f"[hearthstone] wrote schema to {output}")
         else:
             sys.stdout.write(rendered)
+
+    def overlay_helper(self, *, idle_timeout: float = 30.0) -> None:
+        """Run the D-Bus X11 input-shape helper for unmanaged HDT overlays.
+
+        Args:
+            idle_timeout: Exit after this many idle seconds when no overlay window is present (0 disables).
+        """
+        overlay_helper.serve_overlay_helper(idle_timeout=idle_timeout)
 
     def _build_config(
         self,

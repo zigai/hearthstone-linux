@@ -1,11 +1,15 @@
 // KWin manages game window placement/work-area sizing and overlay visibility
-// (including unmanaged override_redirect Wine overlays via compositor opacity).
+// (including unmanaged override_redirect Wine overlays via opacity and X11 ShapeInput).
 const PRIMARY_DISPLAY = "__PRIMARY_DISPLAY__";
 const START_MAXIMIZED = __START_MAXIMIZED__;
+const OVERLAY_DBUS_SERVICE = "io.github.hearthstone_linux.Overlay";
+const OVERLAY_DBUS_PATH = "/Overlay";
+const OVERLAY_DBUS_INTERFACE = "io.github.hearthstone_linux.Overlay";
 const watched = new Set();
 const games = new Set();
 const overlays = new Set();
 const unmanagedOverlays = new Set();
+const unmanagedInputState = new Map();
 const initializedGames = new Set();
 let synchronizing = false;
 
@@ -27,9 +31,7 @@ function identify(window) {
     const isGame = managed && relevant && caption === "Hearthstone";
     const isManagedOverlay = managed && relevant && caption === "HearthstoneOverlay";
     const isUnmanagedOverlay =
-        !managed &&
-        relevant &&
-        Boolean(frame && frame.width >= 300 && frame.height >= 200);
+        !managed && relevant && Boolean(frame && frame.width >= 300 && frame.height >= 200);
     const isBatch = managed && relevant && /launch-battlenet-and-hdt\.bat/i.test(caption);
 
     if (isGame) {
@@ -55,6 +57,7 @@ function identify(window) {
         unmanagedOverlays.add(window);
     } else {
         unmanagedOverlays.delete(window);
+        unmanagedInputState.delete(window);
     }
 
     if (isBatch) {
@@ -90,10 +93,7 @@ function framesOverlap(a, b) {
         return false;
     }
     return (
-        a.x < b.x + b.width &&
-        a.x + a.width > b.x &&
-        a.y < b.y + b.height &&
-        a.y + a.height > b.y
+        a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
     );
 }
 
@@ -129,11 +129,7 @@ function isGameCovered(game) {
     const active = workspace.activeWindow;
     const activeIsStack = Boolean(active && (games.has(active) || overlays.has(active)));
     const activeOnOtherScreen = Boolean(
-        active &&
-        !activeIsStack &&
-        game.output &&
-        active.output &&
-        active.output !== game.output,
+        active && !activeIsStack && game.output && active.output && active.output !== game.output,
     );
     return Boolean(active && !activeIsStack && !activeOnOtherScreen && !active.desktopWindow);
 }
@@ -194,6 +190,19 @@ function placeAndClampGame(game) {
     ) {
         game.frameGeometry = { x, y, width, height };
     }
+}
+
+function syncUnmanagedOverlayInput(overlay, enabled) {
+    if (typeof callDBus !== "function") return;
+    const pid = overlay.pid ? String(overlay.pid) : "";
+    callDBus(
+        OVERLAY_DBUS_SERVICE,
+        OVERLAY_DBUS_PATH,
+        OVERLAY_DBUS_INTERFACE,
+        "SetInputEnabled",
+        Boolean(enabled),
+        pid,
+    );
 }
 
 function synchronize() {
@@ -271,6 +280,10 @@ function synchronize() {
             if (overlay.opacity !== targetOpacity) {
                 overlay.opacity = targetOpacity;
             }
+            if (unmanagedInputState.get(overlay) !== show) {
+                unmanagedInputState.set(overlay, show);
+                syncUnmanagedOverlayInput(overlay, show);
+            }
         }
     } finally {
         synchronizing = false;
@@ -312,6 +325,7 @@ function watch(window) {
             games.delete(window);
             overlays.delete(window);
             unmanagedOverlays.delete(window);
+            unmanagedInputState.delete(window);
             initializedGames.delete(window);
             synchronize();
         });
@@ -323,4 +337,5 @@ workspace.windowList().forEach(watch);
 workspace.windowAdded.connect(watch);
 if (workspace.windowRemoved) workspace.windowRemoved.connect(synchronize);
 workspace.windowActivated.connect(synchronize);
+if (workspace.stackingOrderChanged) workspace.stackingOrderChanged.connect(synchronize);
 if (workspace.currentDesktopChanged) workspace.currentDesktopChanged.connect(synchronize);
