@@ -174,19 +174,12 @@ source = { editable = "." }
 dependencies = [
     { name = "httpx2" },
     { name = "interfacy" },
+    { name = "jeepney" },
     { name = "platformdirs" },
     { name = "pydantic" },
+    { name = "python-xlib" },
     { name = "tomlkit" },
     { name = "tqdm" },
-]
-
-[package.optional-dependencies]
-dev = [
-    { name = "coverage" },
-    { name = "pyrefly" },
-    { name = "pytest" },
-    { name = "rattle-lint" },
-    { name = "ruff" },
 ]
 
 [package.dev-dependencies]
@@ -196,23 +189,20 @@ dev = [
     { name = "pytest" },
     { name = "rattle-lint" },
     { name = "ruff" },
+    { name = "types-python-xlib" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "coverage", marker = "extra == 'dev'", specifier = ">=7.16.0" },
     { name = "httpx2", specifier = ">=2.17.0" },
     { name = "interfacy", specifier = ">=0.12.0" },
+    { name = "jeepney", specifier = ">=0.9.0" },
     { name = "platformdirs", specifier = ">=4.0.0" },
     { name = "pydantic", specifier = ">=2.10.0" },
-    { name = "pyrefly", marker = "extra == 'dev'", specifier = ">=1.2.0" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.1.1" },
-    { name = "rattle-lint", marker = "extra == 'dev'", specifier = ">=3.4.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = "==0.16.10" },
+    { name = "python-xlib", specifier = ">=0.33" },
     { name = "tomlkit", specifier = ">=0.15.3" },
     { name = "tqdm", specifier = ">=4.70.1" },
 ]
-provides-extras = ["dev"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -221,6 +211,7 @@ dev = [
     { name = "pytest", specifier = ">=9.1.1" },
     { name = "rattle-lint", specifier = ">=3.4.0" },
     { name = "ruff", specifier = "==0.16.10" },
+    { name = "types-python-xlib", specifier = ">=0.33.0.20261122" },
 ]
 
 [[package]]
@@ -295,6 +286,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/de/02/c0d1bec5ac8f85e7d66769a2eab2934ecd02b8b692924887fe20131bccd9/interfacy-0.12.0.tar.gz", hash = "sha256:6f064e6f45478100146826008dc3dd538aa2358e6076a0ae5343c1f232fec655", size = 188164, upload-time = "2026-11-30T15:33:07.548Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/26/3a/c4f5437f21ab68112d9fd30e591d9f60e1c0efceb983de00bcf8673d319e/interfacy-0.12.0-py3-none-any.whl", hash = "sha256:5accc88d4da8efbc3fe3661c9ad42f71aed1953c0053df21a58dc5511ae29885", size = 244068, upload-time = "2026-11-30T15:33:06.431Z" },
+]
+
+[[package]]
+name = "jeepney"
+version = "0.9.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/7b/6f/357efd7602486741aa73ffc0617fb310a29b588ed0fd69c2399acbb85b0c/jeepney-0.9.0.tar.gz", hash = "sha256:cf0e9e845622b81e4a28df94c40345400256ec608d0e55bb8a3feaa9163f5732", size = 106758, upload-time = "2025-02-27T18:51:01.684Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b2/a3/e137168c9c44d18eff0376253da9f1e9234d0239e0ee230d2fee6cea8e55/jeepney-0.9.0-py3-none-any.whl", hash = "sha256:97e5714520c16fc0a45695e5365a2e11b81ea79bba796e26f9f1d178cb182683", size = 49010, upload-time = "2025-02-27T18:51:00.104Z" },
 ]
 
 [[package]]
@@ -661,6 +661,18 @@ wheels = [
 ]
 
 [[package]]
+name = "python-xlib"
+version = "0.33"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "six" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/86/f5/8c0653e5bb54e0cbdfe27bf32d41f27bc4e12faa8742778c17f2a71be2c0/python-xlib-0.33.tar.gz", hash = "sha256:55af7906a2c75ce6cb280a584776080602444f75815a7aff4d287bb2d7018b32", size = 269068, upload-time = "2022-12-25T18:53:00.824Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fc/b8/ff33610932e0ee81ae7f1269c890f697d56ff74b9f5b2ee5d9b7fa2c5355/python_xlib-0.33-py2.py3-none-any.whl", hash = "sha256:c3534038d42e0df2f1392a1b30a15a4ff5fdc2b86cfa94f072bf11b10a164398", size = 182185, upload-time = "2022-12-25T18:52:58.662Z" },
+]
+
+[[package]]
 name = "pyyaml"
 version = "6.0.4"
 source = { registry = "https://pypi.org/simple" }
@@ -872,6 +884,15 @@ wheels = [
 ]
 
 [[package]]
+name = "six"
+version = "1.17.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/94/e7/b2c673351809dca68a0e064b6af791aa332cf192da575fd474ed7d6f16a2/six-1.17.0.tar.gz", hash = "sha256:ff70335d468e7eb6ec65b95b99d3a2836546063f63acc5171de367e834932a81", size = 34031, upload-time = "2024-12-04T17:35:28.174Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b7/ce/149a00dd41f10bc29e5921b496af8b574d8413afcd5e30dfa0ed46c2cc5e/six-1.17.0-py2.py3-none-any.whl", hash = "sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274", size = 11050, upload-time = "2024-12-04T17:35:26.475Z" },
+]
+
+[[package]]
 name = "stdl"
 version = "0.9.0"
 source = { registry = "https://pypi.org/simple" }
@@ -947,6 +968,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/ee/9f/c5201d42a484c061e528825fc8e2d565f5abd50a4ced6fb7d29c4ec99b2b/truststore-0.10.5.tar.gz", hash = "sha256:30d36967ccaded5cbb38d602c433f53600036c79d502f4533a49b60a03bbefcd", size = 28091, upload-time = "2026-10-12T22:27:31.808Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/51/e9/3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9/truststore-0.10.5-py3-none-any.whl", hash = "sha256:9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c", size = 19017, upload-time = "2026-10-12T22:27:30.377Z" },
+]
+
+[[package]]
+name = "types-python-xlib"
+version = "0.33.0.20261122"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/83/f7/5f5d8a170b1ad644aaaf9f16380dd5e972eaba9123e8ded20d507a62c1a5/types_python_xlib-0.33.0.20261122.tar.gz", hash = "sha256:2ff98954265de77f030c41e3cb904692927835c40e83deab9285bcee2ff6b05f", size = 55586, upload-time = "2026-11-22T09:00:16.787Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/be/7d/94b50d576eb8762cbbac40673dc05c9f42f2528a9aaff5f1309a3a6cd8a9/types_python_xlib-0.33.0.20261122-py3-none-any.whl", hash = "sha256:0325f0fa76b2f78c6d8357cc2bf646c79abd65b64eabe84b2d4d846de72bfdd6", size = 67723, upload-time = "2026-11-22T09:00:15.896Z" },
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from hearthstone.errors import SetupError
+from hearthstone.errors import ExternalCommandError, HearthstoneError
 from hearthstone.settings import (
     APP_VERSION,
     DesktopSettings,
@@ -14,10 +14,11 @@ from hearthstone.settings import (
 __all__ = [
     "APP_VERSION",
     "DesktopSettings",
+    "ExternalCommandError",
     "GameSettings",
     "HdtSettings",
     "HearthstoneConfig",
+    "HearthstoneError",
     "InstallConfig",
     "RuntimeSettings",
-    "SetupError",
 ]

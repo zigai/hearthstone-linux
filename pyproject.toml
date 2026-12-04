@@ -8,17 +8,20 @@ requires-python = ">=3.12"
 dependencies = [
     "httpx2>=2.17.0",
     "interfacy>=0.12.0",
+    "jeepney>=0.9.0",
     "platformdirs>=4.0.0",
     "pydantic>=2.10.0",
+    "python-xlib>=0.33",
     "tomlkit>=0.15.3",
     "tqdm>=4.70.1",
 ]
 
 classifiers = [
     "Typing :: Typed",
-    "Operating System :: OS Independent",
-    "Intended Audience :: Developers",
-    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Environment :: Console",
+    "Operating System :: POSIX :: Linux",
+    "Intended Audience :: End Users/Desktop",
+    "Topic :: Games/Entertainment",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
@@ -32,11 +35,15 @@ keywords = ["hearthstone"]
 [project.scripts]
 hearthstone = "hearthstone.cli:main"
 
-[project.optional-dependencies]
-dev = ["pytest>=9.1.1", "coverage>=7.16.0", "ruff==0.16.10", "pyrefly>=1.2.0", "rattle-lint>=3.4.0"]
-
 [dependency-groups]
-dev = ["pytest>=9.1.1", "coverage>=7.16.0", "ruff==0.16.10", "pyrefly>=1.2.0", "rattle-lint>=3.4.0"]
+dev = [
+    "pytest>=9.1.1",
+    "coverage>=7.16.0",
+    "ruff==0.16.10",
+    "pyrefly>=1.2.0",
+    "rattle-lint>=3.4.0",
+    "types-python-xlib>=0.33.0.20261122",
+]
 
 [tool.uv]
 default-groups = ["dev"]
@@ -126,7 +133,6 @@ line-length = 100
 select = ["ALL"]
 ignore = [
     "ERA",
-    "FBT002",
     "COM",
     "CPY",
     "DJ",
@@ -180,7 +186,6 @@ ignore = [
     "RSE102",
     "PGH004",
     "N806",
-    "FBT001",
 ]
 exclude = ["build"]
 

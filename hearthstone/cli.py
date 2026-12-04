@@ -3,54 +3,42 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from typing import Literal
 
 from interfacy import ExecutableFlag, Interfacy
 
-from hearthstone import overlay_helper, service
-from hearthstone.errors import SetupError
+from hearthstone import overlay_helper
+from hearthstone.service import HearthstoneService, LaunchApp
 from hearthstone.settings import (
     APP_VERSION,
     BATTLE_NET_INSTALLER_URL,
     DEFAULT_CONFIG_PATH,
-    InstallConfig,
     export_config_schema,
     load_config,
+    merge_runtime_overrides,
+    resolve_install_config,
 )
 
-type LaunchApp = Literal["all", "battlenet", "hearthstone", "hdt"]
 
-
-def build_install_config(
+def build_service(
     *,
-    prefix: Path | None = None,
-    compatibility_tools: Path | None = None,
-    proton_version: str | None = None,
-    hdt_version: str | None = None,
-    windows_user: str | None = None,
-    scale: float | None = None,
-    verbose: bool = False,
     config: Path = DEFAULT_CONFIG_PATH,
+    overrides: dict[str, object],
     dry_run: bool = False,
+    verbose: bool = False,
     yes: bool = False,
-) -> InstallConfig:
+) -> HearthstoneService:
+    """Load config.toml once, apply CLI overrides through validation, and resolve install paths."""
     config_path = config.expanduser().resolve()
     app_config = load_config(config_path)
-    runtime = app_config.runtime
-    return InstallConfig(
-        prefix=(prefix or runtime.prefix).expanduser().resolve(),
-        compatibility_tools=(compatibility_tools or runtime.compatibility_tools)
-        .expanduser()
-        .resolve(),
-        proton_version=proton_version or runtime.proton_version,
-        hdt_version=hdt_version or runtime.hdt_version,
-        scale=scale if scale is not None else runtime.scale,
-        windows_user=windows_user or runtime.windows_user,
+    runtime = merge_runtime_overrides(app_config.runtime, overrides)
+    install_config = resolve_install_config(
+        runtime,
         config_path=config_path,
         dry_run=dry_run,
-        yes=yes,
         verbose=verbose,
+        yes=yes,
     )
+    return HearthstoneService(install_config, app_config.model_copy(update={"runtime": runtime}))
 
 
 class HearthstoneCLI:
@@ -118,16 +106,9 @@ class HearthstoneCLI:
             hdt_version: Override HDT release tag or 'latest'.
             battlenet_url: Battle.net installer URL.
         """
-        install_config = self._build_config(
-            dry_run=dry_run,
-            yes=yes,
-            hdt_version=hdt_version,
-        )
-        service.install(
-            install_config,
+        self._build_service(dry_run=dry_run, yes=yes, hdt_version=hdt_version).install(
             battlenet_url=battlenet_url,
             hdt_url=hdt_url,
-            hdt_version=install_config.hdt_version,
             reload_desktop=reload_desktop,
             skip_battlenet=skip_battlenet,
             skip_dotnet=skip_dotnet,
@@ -151,10 +132,7 @@ class HearthstoneCLI:
             dry_run: Show planned changes without modifying files.
             skip_kde: Skip KDE Plasma rules and KWin overlay script setup.
         """
-        service.configure(
-            self._build_config(dry_run=dry_run, yes=yes),
-            skip_kde=skip_kde,
-        )
+        self._build_service(dry_run=dry_run, yes=yes).configure(skip_kde=skip_kde)
 
     def update_hdt(
         self,
@@ -172,15 +150,8 @@ class HearthstoneCLI:
             hdt_url: Override HDT installer URL.
             hdt_version: Override HDT release tag or 'latest'.
         """
-        install_config = self._build_config(
-            dry_run=dry_run,
-            yes=yes,
-            hdt_version=hdt_version,
-        )
-        service.update_hdt(
-            install_config,
-            hdt_url=hdt_url,
-            hdt_version=install_config.hdt_version,
+        self._build_service(dry_run=dry_run, yes=yes, hdt_version=hdt_version).update_hdt(
+            hdt_url=hdt_url
         )
 
     def launch(self, *, app: LaunchApp = "all") -> None:
@@ -189,7 +160,7 @@ class HearthstoneCLI:
         Args:
             app: Target application to launch.
         """
-        service.launch(self._build_config(), app)
+        self._build_service().launch(app)
 
     def verify(self, *, skip_kde: bool = False) -> None:
         """Perform read-only installation checks.
@@ -197,9 +168,8 @@ class HearthstoneCLI:
         Args:
             skip_kde: Skip KWin overlay script check.
         """
-        code = service.verify(self._build_config(), skip_kde=skip_kde)
-        if code != 0:
-            raise SystemExit(code)
+        if not self._build_service().verify(skip_kde=skip_kde):
+            raise SystemExit(1)
 
     def schema(self, *, output: Path | None = None) -> None:
         """Export the declarative config JSON schema.
@@ -220,25 +190,27 @@ class HearthstoneCLI:
         Args:
             idle_timeout: Exit after this many idle seconds when no overlay window is present (0 disables).
         """
-        overlay_helper.serve_overlay_helper(idle_timeout=idle_timeout)
+        overlay_helper.serve_overlay_helper(idle_timeout_s=idle_timeout)
 
-    def _build_config(
+    def _build_service(
         self,
         *,
         dry_run: bool = False,
         yes: bool = False,
         hdt_version: str | None = None,
-    ) -> InstallConfig:
-        return build_install_config(
-            prefix=self._prefix,
-            compatibility_tools=self._compatibility_tools,
-            proton_version=self._proton_version,
-            hdt_version=hdt_version,
-            windows_user=self._windows_user,
-            scale=self._scale,
-            verbose=self._verbose,
+    ) -> HearthstoneService:
+        return build_service(
             config=self._config,
+            overrides={
+                "prefix": self._prefix,
+                "compatibility_tools": self._compatibility_tools,
+                "proton_version": self._proton_version,
+                "hdt_version": hdt_version,
+                "windows_user": self._windows_user,
+                "scale": self._scale,
+            },
             dry_run=dry_run,
+            verbose=self._verbose,
             yes=yes,
         )
 
@@ -259,11 +231,7 @@ def make_cli(*, sys_exit_enabled: bool = True) -> Interfacy:
 
 
 def main(argv: list[str] | None = None) -> None:
-    try:
-        make_cli().run(HearthstoneCLI, args=argv)
-    except SetupError as e:
-        print(f"hearthstone: error: {e}", file=sys.stderr)
-        raise SystemExit(2) from e
+    make_cli().run(HearthstoneCLI, args=argv)
 
 
 if __name__ == "__main__":

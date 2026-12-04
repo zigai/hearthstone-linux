@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 from hearthstone.distro import find_umu_run
-from hearthstone.errors import SetupError
+from hearthstone.errors import HearthstoneError
 from hearthstone.io import OperationContext
 from hearthstone.settings import HearthstoneConfig, InstallConfig
 
@@ -17,7 +17,7 @@ def umu_command() -> list[str]:
     if installed:
         return [str(installed)]
 
-    raise SetupError("umu-run is missing; run 'hearthstone install' or install umu-launcher")
+    raise HearthstoneError("umu-run is missing; run 'hearthstone install' or install umu-launcher")
 
 
 def windows_path(path: Path) -> str:
@@ -72,7 +72,7 @@ def wine_environment(
     return env
 
 
-def native_dotnet_installed(prefix: Path) -> bool:
+def has_native_dotnet(prefix: Path) -> bool:
     registry = prefix / "system.reg"
     if not registry.is_file():
         return False
@@ -112,7 +112,7 @@ def ensure_prefix(ctx: OperationContext, app_config: HearthstoneConfig) -> None:
 
 
 def install_dotnet(ctx: OperationContext, app_config: HearthstoneConfig) -> None:
-    if native_dotnet_installed(ctx.config.prefix):
+    if has_native_dotnet(ctx.config.prefix):
         ctx.announce("native .NET Framework 4.8 already present")
         return
 
@@ -209,7 +209,8 @@ def find_running_windows_programs(proc_root: Path = Path("/proc")) -> list[str]:
     return sorted(matches)
 
 
-def desktop_environment() -> dict[str, str]:
+def systemd_display_environment() -> dict[str, str]:
+    """Return the display variables the systemd user manager holds for this session."""
     systemctl = shutil.which("systemctl")
     if systemctl is None:
         return {}
@@ -261,7 +262,7 @@ def find_wine_session(
             prefix = env.get("WINEPREFIX")
             if prefix and Path(prefix).resolve() == target_prefix:
                 return int(process.name), env
-        except (FileNotFoundError, ProcessLookupError, PermissionError, OSError):
+        except OSError:
             continue
 
     return None
@@ -275,7 +276,7 @@ def session_wine_binary(config: InstallConfig, pid: int, env: dict[str, str]) ->
             return candidate
 
     try:
-        server_exe = Path(os.readlink(f"/proc/{pid}/exe"))
+        server_exe = Path(f"/proc/{pid}/exe").readlink()
         candidate = server_exe.with_name("wine")
         if candidate.is_file():
             return candidate

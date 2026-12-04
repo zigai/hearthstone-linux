@@ -1,16 +1,24 @@
 from __future__ import annotations
 
-import ctypes
 import os
 import re
-import signal
 import time
 from collections.abc import Callable
-from types import FrameType
-from typing import Any
+from types import TracebackType
+from typing import Protocol, Self
 
-from hearthstone.errors import SetupError
-from hearthstone.wine import desktop_environment
+from jeepney import HeaderFields, Message, MessageType
+from jeepney.bus_messages import DBusNameFlags, message_bus
+from jeepney.io.blocking import DBusConnection, open_dbus_connection
+from jeepney.wrappers import new_error, new_method_return
+from Xlib import X, Xatom
+from Xlib.display import Display
+from Xlib.error import DisplayError, XError
+from Xlib.ext import shape
+from Xlib.xobject.drawable import Window
+
+from hearthstone.errors import HearthstoneError
+from hearthstone.wine import systemd_display_environment
 
 OVERLAY_DBUS_SERVICE = "io.github.hearthstone_linux.Overlay"
 OVERLAY_DBUS_PATH = "/Overlay"
@@ -20,24 +28,8 @@ RELEVANT_CLASS_RE = re.compile(r"steam_app|hearthstone|battle\.net|hdt|wine", re
 MIN_OVERLAY_WIDTH = 300
 MIN_OVERLAY_HEIGHT = 200
 
-IS_VIEWABLE = 2
-SHAPE_INPUT = 2
-SHAPE_SET = 0
-UNSORTED = 0
-XA_CARDINAL = 6
-XA_STRING = 31
-
-DBUS_BUS_SESSION = 0
-DBUS_NAME_FLAG_ALLOW_REPLACEMENT = 0x1
-DBUS_NAME_FLAG_REPLACE_EXISTING = 0x2
-DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER = 1
-DBUS_REQUEST_NAME_REPLY_ALREADY_OWNER = 4
-DBUS_TYPE_INVALID = 0
-DBUS_TYPE_BOOLEAN = ord("b")
-DBUS_TYPE_INT32 = ord("i")
-DBUS_TYPE_UINT32 = ord("u")
-DBUS_TYPE_DOUBLE = ord("d")
-DBUS_TYPE_STRING = ord("s")
+REQUEST_NAME_PRIMARY_OWNER = 1
+REQUEST_NAME_ALREADY_OWNER = 4
 
 INTROSPECTION_XML = f"""<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
@@ -61,76 +53,19 @@ INTROSPECTION_XML = f"""<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object 
 """
 
 
-class XWindowAttributes(ctypes.Structure):
-    _fields_ = [
-        ("x", ctypes.c_int),
-        ("y", ctypes.c_int),
-        ("width", ctypes.c_int),
-        ("height", ctypes.c_int),
-        ("border_width", ctypes.c_int),
-        ("depth", ctypes.c_int),
-        ("visual", ctypes.c_void_p),
-        ("root", ctypes.c_ulong),
-        ("c_class", ctypes.c_int),
-        ("bit_gravity", ctypes.c_int),
-        ("win_gravity", ctypes.c_int),
-        ("backing_store", ctypes.c_int),
-        ("backing_planes", ctypes.c_ulong),
-        ("backing_pixel", ctypes.c_ulong),
-        ("save_under", ctypes.c_int),
-        ("colormap", ctypes.c_ulong),
-        ("map_installed", ctypes.c_int),
-        ("map_state", ctypes.c_int),
-        ("all_event_masks", ctypes.c_long),
-        ("your_event_mask", ctypes.c_long),
-        ("do_not_propagate_mask", ctypes.c_long),
-        ("override_redirect", ctypes.c_int),
-        ("screen", ctypes.c_void_p),
-    ]
+class OverlayInput(Protocol):
+    def set_input_enabled(self, *, enabled: bool, pid: int | None) -> int: ...
+
+    def has_overlay_windows(self) -> bool: ...
 
 
-class XRectangle(ctypes.Structure):
-    _fields_ = [
-        ("x", ctypes.c_short),
-        ("y", ctypes.c_short),
-        ("width", ctypes.c_ushort),
-        ("height", ctypes.c_ushort),
-    ]
-
-
-class DBusError(ctypes.Structure):
-    _fields_ = [
-        ("name", ctypes.c_char_p),
-        ("message", ctypes.c_char_p),
-        ("flags", ctypes.c_uint32),
-        ("padding1", ctypes.c_void_p),
-    ]
-
-
-XErrorHandler = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
-
-
-def parse_pid_argument(value: object) -> int | None:
-    if isinstance(value, bool) or value is None:
+def parse_pid_argument(value: str) -> int | None:
+    text = value.strip()
+    if not text.isdigit():
         return None
 
-    if isinstance(value, (int, float)):
-        parsed = int(value)
-        return parsed if parsed > 0 else None
-
-    if isinstance(value, str):
-        text = value.strip()
-        if not text:
-            return None
-
-        try:
-            parsed = int(text)
-        except ValueError:
-            return None
-
-        return parsed if parsed > 0 else None
-
-    return None
+    pid = int(text)
+    return pid if pid > 0 else None
 
 
 def is_matching_overlay(
@@ -143,7 +78,7 @@ def is_matching_overlay(
     window_pid: int | None,
     target_pid: int | None,
 ) -> bool:
-    if not override_redirect or map_state != IS_VIEWABLE:
+    if not override_redirect or map_state != X.IsViewable:
         return False
 
     if width < MIN_OVERLAY_WIDTH or height < MIN_OVERLAY_HEIGHT:
@@ -152,513 +87,214 @@ def is_matching_overlay(
     if not RELEVANT_CLASS_RE.search(wm_class):
         return False
 
-    if target_pid is not None and window_pid is not None and window_pid != target_pid:
-        return False
-
-    return True
+    return target_pid is None or window_pid is None or window_pid == target_pid
 
 
-def _ignore_x_error(_display: Any, _event: Any) -> int:
-    return 0
+def _ignore_async_x_error(*_args: object) -> None:
+    """Drop errors for shape requests on overlay windows that closed after they were listed."""
 
 
-class X11OverlayController:
-    def __init__(self) -> None:
-        try:
-            self._x11 = ctypes.CDLL("libX11.so.6")
-            self._xext = ctypes.CDLL("libXext.so.6")
-        except OSError as e:
-            raise SetupError(f"failed to load X11 libraries: {e}") from e
+class X11OverlayWindows:
+    """Owns an X11 connection and toggles the input shape of unmanaged Wine overlay windows."""
 
-        self._configure_ctypes()
-        # Keep the CFUNCTYPE callback alive for the lifetime of the controller.
-        self._error_handler = XErrorHandler(_ignore_x_error)
-        self._x11.XSetErrorHandler(self._error_handler)
-        self._display: int | None = None
-        self._atom_wm_class = 0
-        self._atom_net_wm_pid = 0
+    def __init__(self, display: Display) -> None:
+        self._display = display
+        self._net_wm_pid = display.intern_atom("_NET_WM_PID")
 
-    def _configure_ctypes(self) -> None:
-        self._x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
-        self._x11.XOpenDisplay.restype = ctypes.c_void_p
-        self._x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
-        self._x11.XCloseDisplay.restype = ctypes.c_int
-        self._x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
-        self._x11.XDefaultRootWindow.restype = ctypes.c_ulong
-        self._x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
-        self._x11.XInternAtom.restype = ctypes.c_ulong
-        self._x11.XQueryTree.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_ulong,
-            ctypes.POINTER(ctypes.c_ulong),
-            ctypes.POINTER(ctypes.c_ulong),
-            ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)),
-            ctypes.POINTER(ctypes.c_uint),
-        ]
-        self._x11.XQueryTree.restype = ctypes.c_int
-        self._x11.XGetWindowAttributes.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_ulong,
-            ctypes.POINTER(XWindowAttributes),
-        ]
-        self._x11.XGetWindowAttributes.restype = ctypes.c_int
-        self._x11.XGetWindowProperty.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_ulong,
-            ctypes.c_ulong,
-            ctypes.c_long,
-            ctypes.c_long,
-            ctypes.c_int,
-            ctypes.c_ulong,
-            ctypes.POINTER(ctypes.c_ulong),
-            ctypes.POINTER(ctypes.c_int),
-            ctypes.POINTER(ctypes.c_ulong),
-            ctypes.POINTER(ctypes.c_ulong),
-            ctypes.POINTER(ctypes.c_void_p),
-        ]
-        self._x11.XGetWindowProperty.restype = ctypes.c_int
-        self._x11.XFree.argtypes = [ctypes.c_void_p]
-        self._x11.XFree.restype = ctypes.c_int
-        self._x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        self._x11.XSync.restype = ctypes.c_int
-        self._x11.XSetErrorHandler.argtypes = [XErrorHandler]
-        self._x11.XSetErrorHandler.restype = ctypes.c_void_p
-
-        self._xext.XShapeCombineRectangles.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_ulong,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.POINTER(XRectangle),
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-        ]
-        self._xext.XShapeCombineMask.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_ulong,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_ulong,
-            ctypes.c_int,
-        ]
-
-    def _ensure_display(self) -> int | None:
-        if self._display:
-            return self._display
-
+    @classmethod
+    def open(cls) -> X11OverlayWindows:
         if not os.environ.get("DISPLAY"):
-            for key, value in desktop_environment().items():
-                if not os.environ.get(key):
-                    os.environ[key] = value
-
-        display = self._x11.XOpenDisplay(None)
-        if not display:
-            return None
-
-        self._display = int(display)
-        self._atom_wm_class = int(self._x11.XInternAtom(self._display, b"WM_CLASS", 0))
-        self._atom_net_wm_pid = int(self._x11.XInternAtom(self._display, b"_NET_WM_PID", 0))
-        return self._display
-
-    def _read_wm_class(self, display: int, window_id: int) -> str:
-        actual_type = ctypes.c_ulong()
-        actual_format = ctypes.c_int()
-        nitems = ctypes.c_ulong()
-        bytes_after = ctypes.c_ulong()
-        prop = ctypes.c_void_p()
-        status = self._x11.XGetWindowProperty(
-            display,
-            window_id,
-            self._atom_wm_class,
-            0,
-            256,
-            0,
-            XA_STRING,
-            ctypes.byref(actual_type),
-            ctypes.byref(actual_format),
-            ctypes.byref(nitems),
-            ctypes.byref(bytes_after),
-            ctypes.byref(prop),
-        )
-        if status != 0 or not prop.value:
-            return ""
+            for key, value in systemd_display_environment().items():
+                os.environ.setdefault(key, value)
 
         try:
-            if actual_format.value != 8 or nitems.value == 0:
-                return ""
+            display = Display()
+        except DisplayError as e:
+            raise HearthstoneError(f"cannot connect to the X11 display: {e}") from e
 
-            raw = ctypes.string_at(prop.value, nitems.value)
-            return raw.replace(b"\0", b" ").decode("utf-8", errors="ignore").strip()
-        finally:
-            self._x11.XFree(prop)
+        if not display.has_extension("SHAPE"):
+            display.close()
+            raise HearthstoneError("the X11 display does not support the SHAPE extension")
 
-    def _read_wm_pid(self, display: int, window_id: int) -> int | None:
-        actual_type = ctypes.c_ulong()
-        actual_format = ctypes.c_int()
-        nitems = ctypes.c_ulong()
-        bytes_after = ctypes.c_ulong()
-        prop = ctypes.c_void_p()
-        status = self._x11.XGetWindowProperty(
-            display,
-            window_id,
-            self._atom_net_wm_pid,
-            0,
-            1,
-            0,
-            XA_CARDINAL,
-            ctypes.byref(actual_type),
-            ctypes.byref(actual_format),
-            ctypes.byref(nitems),
-            ctypes.byref(bytes_after),
-            ctypes.byref(prop),
-        )
-        if status != 0 or not prop.value:
-            return None
+        display.set_error_handler(_ignore_async_x_error)
+        return cls(display)
 
-        try:
-            if actual_format.value != 32 or nitems.value == 0:
-                return None
+    def __enter__(self) -> Self:
+        return self
 
-            return int(ctypes.c_ulong.from_address(prop.value).value)
-        finally:
-            self._x11.XFree(prop)
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
 
-    def find_overlay_windows(self, *, pid: int | None = None) -> list[int]:
-        display = self._ensure_display()
-        if not display:
-            return []
+    def find_overlay_windows(self, *, pid: int | None = None) -> list[Window]:
+        root = self._display.screen().root
+        matches: list[Window] = []
+        for window in root.query_tree().children:
+            try:
+                attributes = window.get_attributes()
+                geometry = window.get_geometry()
+                wm_class = window.get_wm_class() or ()
+                pid_property = window.get_full_property(self._net_wm_pid, Xatom.CARDINAL)
+            except XError:
+                continue
 
-        root = int(self._x11.XDefaultRootWindow(display))
-        ret_root = ctypes.c_ulong()
-        ret_parent = ctypes.c_ulong()
-        children = ctypes.POINTER(ctypes.c_ulong)()
-        count = ctypes.c_uint()
-        ok = self._x11.XQueryTree(
-            display,
-            root,
-            ctypes.byref(ret_root),
-            ctypes.byref(ret_parent),
-            ctypes.byref(children),
-            ctypes.byref(count),
-        )
-        if not ok or not children:
-            return []
-
-        matches: list[int] = []
-        try:
-            for index in range(count.value):
-                window_id = int(children[index])
-                attrs = XWindowAttributes()
-                if not self._x11.XGetWindowAttributes(display, window_id, ctypes.byref(attrs)):
-                    continue
-
-                if (
-                    not attrs.override_redirect
-                    or attrs.map_state != IS_VIEWABLE
-                    or attrs.width < MIN_OVERLAY_WIDTH
-                    or attrs.height < MIN_OVERLAY_HEIGHT
-                ):
-                    continue
-
-                wm_class = self._read_wm_class(display, window_id)
-                window_pid = self._read_wm_pid(display, window_id)
-                if is_matching_overlay(
-                    override_redirect=bool(attrs.override_redirect),
-                    map_state=attrs.map_state,
-                    width=attrs.width,
-                    height=attrs.height,
-                    wm_class=wm_class,
-                    window_pid=window_pid,
-                    target_pid=pid,
-                ):
-                    matches.append(window_id)
-        finally:
-            self._x11.XFree(children)
+            window_pid = int(pid_property.value[0]) if pid_property and pid_property.value else None
+            if is_matching_overlay(
+                override_redirect=bool(attributes.override_redirect),
+                map_state=attributes.map_state,
+                width=geometry.width,
+                height=geometry.height,
+                wm_class=" ".join(wm_class),
+                window_pid=window_pid,
+                target_pid=pid,
+            ):
+                matches.append(window)
 
         return matches
 
     def has_overlay_windows(self) -> bool:
         return bool(self.find_overlay_windows())
 
-    def set_input_enabled(self, enabled: bool, *, pid: int | None = None) -> int:
-        display = self._ensure_display()
-        if not display:
-            return 0
-
+    def set_input_enabled(self, *, enabled: bool, pid: int | None) -> int:
         windows = self.find_overlay_windows(pid=pid)
-        for window_id in windows:
+        for window in windows:
             if enabled:
-                self._xext.XShapeCombineMask(display, window_id, SHAPE_INPUT, 0, 0, 0, SHAPE_SET)
+                shape.mask(window, shape.SO.Set, shape.SK.Input, 0, 0, X.NONE)
             else:
-                self._xext.XShapeCombineRectangles(
-                    display, window_id, SHAPE_INPUT, 0, 0, None, 0, SHAPE_SET, UNSORTED
-                )
+                shape.rectangles(window, shape.SO.Set, shape.SK.Input, X.Unsorted, 0, 0, [])
 
         if windows:
-            self._x11.XSync(display, 0)
+            self._display.sync()
 
         return len(windows)
 
     def close(self) -> None:
-        if self._display:
-            self._x11.XCloseDisplay(self._display)
-            self._display = None
+        self._display.close()
 
 
-def _load_dbus_library() -> ctypes.CDLL:
-    try:
-        lib = ctypes.CDLL("libdbus-1.so.3")
-    except OSError as e:
-        raise SetupError(f"failed to load libdbus-1.so.3: {e}") from e
+class OverlayHelperService:
+    """Serves the overlay D-Bus interface until it goes idle or loses its bus name."""
 
-    lib.dbus_error_init.argtypes = [ctypes.POINTER(DBusError)]
-    lib.dbus_error_free.argtypes = [ctypes.POINTER(DBusError)]
-    lib.dbus_error_is_set.argtypes = [ctypes.POINTER(DBusError)]
-    lib.dbus_error_is_set.restype = ctypes.c_uint32
-    lib.dbus_bus_get.argtypes = [ctypes.c_int, ctypes.POINTER(DBusError)]
-    lib.dbus_bus_get.restype = ctypes.c_void_p
-    lib.dbus_bus_request_name.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_char_p,
-        ctypes.c_uint32,
-        ctypes.POINTER(DBusError),
-    ]
-    lib.dbus_bus_request_name.restype = ctypes.c_int
-    lib.dbus_connection_read_write.argtypes = [ctypes.c_void_p, ctypes.c_int]
-    lib.dbus_connection_read_write.restype = ctypes.c_uint32
-    lib.dbus_connection_pop_message.argtypes = [ctypes.c_void_p]
-    lib.dbus_connection_pop_message.restype = ctypes.c_void_p
-    lib.dbus_connection_send.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ctypes.POINTER(ctypes.c_uint32),
-    ]
-    lib.dbus_connection_send.restype = ctypes.c_uint32
-    lib.dbus_connection_flush.argtypes = [ctypes.c_void_p]
-    lib.dbus_message_is_method_call.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
-    lib.dbus_message_is_method_call.restype = ctypes.c_uint32
-    lib.dbus_message_is_signal.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
-    lib.dbus_message_is_signal.restype = ctypes.c_uint32
-    lib.dbus_message_get_path.argtypes = [ctypes.c_void_p]
-    lib.dbus_message_get_path.restype = ctypes.c_char_p
-    lib.dbus_message_new_method_return.argtypes = [ctypes.c_void_p]
-    lib.dbus_message_new_method_return.restype = ctypes.c_void_p
-    lib.dbus_message_new_error.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
-    lib.dbus_message_new_error.restype = ctypes.c_void_p
-    lib.dbus_message_iter_init.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-    lib.dbus_message_iter_init.restype = ctypes.c_uint32
-    lib.dbus_message_iter_get_arg_type.argtypes = [ctypes.c_void_p]
-    lib.dbus_message_iter_get_arg_type.restype = ctypes.c_int
-    lib.dbus_message_iter_get_basic.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-    lib.dbus_message_iter_next.argtypes = [ctypes.c_void_p]
-    lib.dbus_message_iter_next.restype = ctypes.c_uint32
-    lib.dbus_message_iter_init_append.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-    lib.dbus_message_iter_append_basic.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_int,
-        ctypes.c_void_p,
-    ]
-    lib.dbus_message_iter_append_basic.restype = ctypes.c_uint32
-    lib.dbus_message_unref.argtypes = [ctypes.c_void_p]
-    return lib
+    def __init__(
+        self,
+        connection: DBusConnection,
+        overlays: OverlayInput,
+        *,
+        idle_timeout_s: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._connection = connection
+        self._overlays = overlays
+        self._idle_timeout_s = idle_timeout_s
+        self._clock = clock
 
+    def run(self) -> None:
+        poll_s = min(max(self._idle_timeout_s, 0.25), 5.0) if self._idle_timeout_s > 0 else None
+        last_activity = self._clock()
+        while True:
+            try:
+                message = self._connection.receive(timeout=poll_s)
+            except TimeoutError:
+                if self._is_idle(last_activity):
+                    return
 
-def _read_dbus_args(lib: ctypes.CDLL, message: int) -> list[object]:
-    iterator = ctypes.create_string_buffer(128)
-    if not lib.dbus_message_iter_init(message, iterator):
-        return []
+                continue
+            except ConnectionResetError:
+                return
 
-    values: list[object] = []
-    while True:
-        arg_type = int(lib.dbus_message_iter_get_arg_type(iterator))
-        if arg_type == DBUS_TYPE_INVALID:
-            break
+            last_activity = self._clock()
+            if self._is_name_lost(message):
+                return
 
-        if arg_type == DBUS_TYPE_BOOLEAN:
-            raw_bool = ctypes.c_uint32()
-            lib.dbus_message_iter_get_basic(iterator, ctypes.byref(raw_bool))
-            values.append(bool(raw_bool.value))
-        elif arg_type == DBUS_TYPE_INT32:
-            raw_int = ctypes.c_int32()
-            lib.dbus_message_iter_get_basic(iterator, ctypes.byref(raw_int))
-            values.append(int(raw_int.value))
-        elif arg_type == DBUS_TYPE_UINT32:
-            raw_uint = ctypes.c_uint32()
-            lib.dbus_message_iter_get_basic(iterator, ctypes.byref(raw_uint))
-            values.append(int(raw_uint.value))
-        elif arg_type == DBUS_TYPE_DOUBLE:
-            raw_double = ctypes.c_double()
-            lib.dbus_message_iter_get_basic(iterator, ctypes.byref(raw_double))
-            values.append(float(raw_double.value))
-        elif arg_type == DBUS_TYPE_STRING:
-            raw_str = ctypes.c_char_p()
-            lib.dbus_message_iter_get_basic(iterator, ctypes.byref(raw_str))
-            values.append((raw_str.value or b"").decode("utf-8", errors="replace"))
-        else:
-            values.append(None)
+            reply = self.handle_method_call(message)
+            if reply is not None:
+                self._connection.send(reply)
 
-        if not lib.dbus_message_iter_next(iterator):
-            break
+    def handle_method_call(self, message: Message) -> Message | None:
+        """Build the reply for a method call; other message types get none."""
+        if message.header.message_type != MessageType.method_call:
+            return None
 
-    return values
+        fields = message.header.fields
+        interface = fields.get(HeaderFields.interface)
+        member = fields.get(HeaderFields.member)
+        handlers: dict[tuple[object, object], Callable[[Message], Message]] = {
+            (OVERLAY_DBUS_INTERFACE, "SetInputEnabled"): self._set_input_enabled,
+            ("org.freedesktop.DBus.Peer", "Ping"): new_method_return,
+            ("org.freedesktop.DBus.Introspectable", "Introspect"): lambda call: new_method_return(
+                call, "s", (INTROSPECTION_XML,)
+            ),
+        }
+        handler = handlers.get((interface, member))
+        if handler is None:
+            return new_error(
+                message,
+                "org.freedesktop.DBus.Error.UnknownMethod",
+                "s",
+                (f"unknown method {interface}.{member}",),
+            )
 
+        return handler(message)
 
-def _send_reply(
-    lib: ctypes.CDLL,
-    conn: int,
-    message: int,
-    *,
-    append: Callable[[ctypes.Array[ctypes.c_char]], None] | None = None,
-) -> None:
-    reply = lib.dbus_message_new_method_return(message)
-    if not reply:
-        return
+    def _set_input_enabled(self, message: Message) -> Message:
+        signature = message.header.fields.get(HeaderFields.signature)
+        if signature not in {"b", "bs"}:
+            return new_error(
+                message,
+                "org.freedesktop.DBus.Error.InvalidArgs",
+                "s",
+                ("SetInputEnabled expects (boolean enabled, optional string pid)",),
+            )
 
-    try:
-        if append is not None:
-            iterator = ctypes.create_string_buffer(128)
-            lib.dbus_message_iter_init_append(reply, iterator)
-            append(iterator)
+        enabled = bool(message.body[0])
+        pid = parse_pid_argument(message.body[1]) if signature == "bs" else None
+        updated = self._overlays.set_input_enabled(enabled=enabled, pid=pid)
+        return new_method_return(message, "i", (updated,))
 
-        lib.dbus_connection_send(conn, reply, None)
-        lib.dbus_connection_flush(conn)
-    finally:
-        lib.dbus_message_unref(reply)
+    def _is_idle(self, last_activity: float) -> bool:
+        if self._idle_timeout_s <= 0:
+            return False
 
+        if self._clock() - last_activity < self._idle_timeout_s:
+            return False
 
-def _send_error(lib: ctypes.CDLL, conn: int, message: int, name: bytes, text: bytes) -> None:
-    reply = lib.dbus_message_new_error(message, name, text)
-    if not reply:
-        return
+        return not self._overlays.has_overlay_windows()
 
-    try:
-        lib.dbus_connection_send(conn, reply, None)
-        lib.dbus_connection_flush(conn)
-    finally:
-        lib.dbus_message_unref(reply)
-
-
-def serve_overlay_helper(*, idle_timeout: float = 30.0) -> int:
-    lib = _load_dbus_library()
-    err = DBusError()
-    lib.dbus_error_init(ctypes.byref(err))
-    conn = lib.dbus_bus_get(DBUS_BUS_SESSION, ctypes.byref(err))
-    if not conn or lib.dbus_error_is_set(ctypes.byref(err)):
-        detail = (err.message or b"unknown D-Bus error").decode("utf-8", errors="replace")
-        lib.dbus_error_free(ctypes.byref(err))
-        raise SetupError(f"cannot connect to session D-Bus: {detail}")
-
-    service_bytes = OVERLAY_DBUS_SERVICE.encode("utf-8")
-    iface_bytes = OVERLAY_DBUS_INTERFACE.encode("utf-8")
-    result = int(
-        lib.dbus_bus_request_name(
-            conn,
-            service_bytes,
-            DBUS_NAME_FLAG_REPLACE_EXISTING | DBUS_NAME_FLAG_ALLOW_REPLACEMENT,
-            ctypes.byref(err),
+    def _is_name_lost(self, message: Message) -> bool:
+        fields = message.header.fields
+        return (
+            message.header.message_type == MessageType.signal
+            and fields.get(HeaderFields.interface) == "org.freedesktop.DBus"
+            and fields.get(HeaderFields.member) == "NameLost"
+            and tuple(message.body[:1]) == (OVERLAY_DBUS_SERVICE,)
         )
+
+
+def _request_bus_name(connection: DBusConnection) -> bool:
+    flags = DBusNameFlags.replace_existing | DBusNameFlags.allow_replacement
+    reply = connection.send_and_get_reply(
+        message_bus.RequestName(OVERLAY_DBUS_SERVICE, flags), timeout=5.0
     )
-    if lib.dbus_error_is_set(ctypes.byref(err)):
-        detail = (err.message or b"unknown D-Bus error").decode("utf-8", errors="replace")
-        lib.dbus_error_free(ctypes.byref(err))
-        raise SetupError(f"cannot acquire D-Bus name {OVERLAY_DBUS_SERVICE}: {detail}")
+    if reply.header.message_type == MessageType.error:
+        raise HearthstoneError(f"cannot acquire D-Bus name {OVERLAY_DBUS_SERVICE}: {reply.body}")
 
-    if result not in {
-        DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER,
-        DBUS_REQUEST_NAME_REPLY_ALREADY_OWNER,
-    }:
-        return 0
+    return reply.body[0] in {REQUEST_NAME_PRIMARY_OWNER, REQUEST_NAME_ALREADY_OWNER}
 
-    running = True
 
-    def _stop(_signum: int, _frame: FrameType | None) -> None:
-        nonlocal running
-        running = False
-
-    signal.signal(signal.SIGTERM, _stop)
-    signal.signal(signal.SIGINT, _stop)
-
-    controller = X11OverlayController()
-    last_activity = time.monotonic()
-    poll_ms = max(250, min(5000, int(idle_timeout * 1000))) if idle_timeout > 0 else 5000
-
+def serve_overlay_helper(*, idle_timeout_s: float = 30.0) -> None:
+    """Own the overlay D-Bus name and serve SetInputEnabled; idle_timeout_s <= 0 never exits."""
     try:
-        while running:
-            if not lib.dbus_connection_read_write(conn, poll_ms):
-                break
+        connection = open_dbus_connection(bus="SESSION")
+    except (OSError, KeyError) as e:
+        raise HearthstoneError(f"cannot connect to the session D-Bus: {e}") from e
 
-            handled_any = False
-            while True:
-                msg = lib.dbus_connection_pop_message(conn)
-                if not msg:
-                    break
+    with connection:
+        if not _request_bus_name(connection):
+            return
 
-                handled_any = True
-                last_activity = time.monotonic()
-                try:
-                    if lib.dbus_message_is_signal(msg, b"org.freedesktop.DBus", b"NameLost"):
-                        args = _read_dbus_args(lib, msg)
-                        if args and args[0] == OVERLAY_DBUS_SERVICE:
-                            running = False
-                            break
-
-                    elif lib.dbus_message_is_method_call(
-                        msg, iface_bytes, b"SetInputEnabled"
-                    ):
-                        args = _read_dbus_args(lib, msg)
-                        if not args or not isinstance(args[0], bool):
-                            _send_error(
-                                lib,
-                                conn,
-                                msg,
-                                b"org.freedesktop.DBus.Error.InvalidArgs",
-                                b"SetInputEnabled expects (boolean enabled, optional string pid)",
-                            )
-                            continue
-
-                        enabled = args[0]
-                        pid = parse_pid_argument(args[1]) if len(args) > 1 else None
-                        updated = controller.set_input_enabled(enabled, pid=pid)
-                        _send_reply(
-                            lib,
-                            conn,
-                            msg,
-                            append=lambda it, count=updated: lib.dbus_message_iter_append_basic(
-                                it, DBUS_TYPE_INT32, ctypes.byref(ctypes.c_int32(count))
-                            ),
-                        )
-
-                    elif lib.dbus_message_is_method_call(
-                        msg, b"org.freedesktop.DBus.Peer", b"Ping"
-                    ):
-                        _send_reply(lib, conn, msg)
-
-                    elif lib.dbus_message_is_method_call(
-                        msg, b"org.freedesktop.DBus.Introspectable", b"Introspect"
-                    ):
-                        xml_bytes = INTROSPECTION_XML.encode("utf-8")
-                        _send_reply(
-                            lib,
-                            conn,
-                            msg,
-                            append=lambda it, payload=xml_bytes: lib.dbus_message_iter_append_basic(
-                                it, DBUS_TYPE_STRING, ctypes.byref(ctypes.c_char_p(payload))
-                            ),
-                        )
-                finally:
-                    lib.dbus_message_unref(msg)
-
-            if (
-                not handled_any
-                and idle_timeout > 0
-                and (time.monotonic() - last_activity) >= idle_timeout
-                and not controller.has_overlay_windows()
-            ):
-                break
-    finally:
-        controller.close()
-
-    return 0
+        with X11OverlayWindows.open() as overlays:
+            OverlayHelperService(connection, overlays, idle_timeout_s=idle_timeout_s).run()

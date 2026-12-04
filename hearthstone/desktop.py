@@ -5,7 +5,6 @@ import shutil
 import subprocess
 from importlib.resources import files
 from pathlib import Path
-from typing import Any
 
 from platformdirs import user_config_path, user_data_path
 
@@ -19,7 +18,7 @@ from hearthstone.settings import HearthstoneConfig
 
 KWIN_SCRIPT_ID = "hearthstone-hdt-overlay"
 
-KWIN_METADATA: dict[str, Any] = {
+KWIN_METADATA: dict[str, object] = {
     "KPackageStructure": "KWin/Script",
     "KPlugin": {
         "Authors": [{"Name": "hearthstone-linux"}],

@@ -3,7 +3,6 @@ from __future__ import annotations
 import configparser
 import hashlib
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -11,14 +10,15 @@ import tarfile
 import time
 import uuid
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 import httpx2
+from pydantic import BaseModel, ValidationError
 from tqdm import tqdm
 
-from hearthstone.errors import SetupError
+from hearthstone.errors import ExternalCommandError, HearthstoneError
 from hearthstone.settings import APP_VERSION, InstallConfig
 
 
@@ -57,7 +57,7 @@ class OperationContext:
         if path.is_dir() and not path.is_symlink():
             shutil.copytree(path, target, symlinks=True)
         elif path.is_symlink():
-            target.symlink_to(os.readlink(path))
+            target.symlink_to(path.readlink())
         else:
             shutil.copy2(path, target)
 
@@ -74,9 +74,14 @@ class OperationContext:
         if self.config.dry_run:
             return None
 
-        return subprocess.run(command, env=env, check=check, text=True)
+        try:
+            return subprocess.run(command, env=env, check=check, text=True)
+        except FileNotFoundError:
+            raise ExternalCommandError(command, None) from None
+        except subprocess.CalledProcessError as e:
+            raise ExternalCommandError(command, e.returncode) from None
 
-    def write_json(self, path: Path, value: Any) -> None:
+    def write_json(self, path: Path, value: object) -> None:
         self.write_text(path, json.dumps(value, indent=2) + "\n")
 
     def write_text(self, path: Path, text: str, *, backup: bool = True) -> None:
@@ -114,14 +119,32 @@ class OperationContext:
         temporary.replace(path)
 
 
-def read_json_or(path: Path, default: Any) -> Any:
-    if not path.exists():
-        return default
-
+def load_json_object(path: Path) -> dict[str, object]:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
-        raise SetupError(f"cannot parse JSON {path}: {e}") from e
+        raise HearthstoneError(f"cannot parse JSON {path}: {e}") from e
+
+    if not isinstance(value, dict):
+        raise HearthstoneError(f"expected a JSON object in {path}")
+
+    return value
+
+
+class GithubAsset(BaseModel):
+    name: str
+    browser_download_url: str
+
+
+class GithubRelease(BaseModel):
+    assets: list[GithubAsset]
+
+    def require_asset_url(self, predicate: Callable[[str], bool], description: str) -> str:
+        for asset in self.assets:
+            if predicate(asset.name):
+                return asset.browser_download_url
+
+        raise HearthstoneError(f"release does not contain {description}")
 
 
 def create_http_client(
@@ -137,53 +160,41 @@ def create_http_client(
     )
 
 
-def download_json(url: str, *, client: httpx2.Client | None = None) -> dict[str, Any]:
-    headers = {"Accept": "application/vnd.github+json"}
+def borrow_http_client(
+    client: httpx2.Client | None, *, timeout: float
+) -> AbstractContextManager[httpx2.Client]:
+    """Use the caller's client without closing it, or own a new one for the block."""
+    if client is not None:
+        return nullcontext(client)
+
+    return create_http_client(timeout=timeout)
+
+
+def fetch_json(url: str, *, client: httpx2.Client | None = None) -> object:
     try:
-        if client is not None:
-            response = client.get(url, headers=headers)
+        with borrow_http_client(client, timeout=30.0) as active:
+            response = active.get(url, headers={"Accept": "application/vnd.github+json"})
             response.raise_for_status()
-            value = response.json()
-        else:
-            with create_http_client(timeout=30.0) as owned_client:
-                response = owned_client.get(url, headers=headers)
-                response.raise_for_status()
-                value = response.json()
+            return response.json()
     except (httpx2.HTTPError, ValueError) as e:
-        raise SetupError(f"failed to fetch {url}: {e}") from e
-
-    if not isinstance(value, dict):
-        raise SetupError(f"unexpected response from {url}")
-
-    return value
+        raise HearthstoneError(f"failed to fetch {url}: {e}") from e
 
 
-def github_release(
+def fetch_github_release(
     repository: str,
     tag: str | None = None,
     *,
     client: httpx2.Client | None = None,
-) -> dict[str, Any]:
+) -> GithubRelease:
     suffix = "latest" if tag is None else f"tags/{tag}"
-    return download_json(
-        f"https://api.github.com/repos/{repository}/releases/{suffix}",
-        client=client,
-    )
+    url = f"https://api.github.com/repos/{repository}/releases/{suffix}"
+    payload = fetch_json(url, client=client)
+    try:
+        return GithubRelease.model_validate(payload)
+    except ValidationError:
+        pass
 
-
-def release_asset(
-    release: dict[str, Any],
-    predicate: Callable[[str], bool],
-    description: str,
-) -> str:
-    for asset in release.get("assets", []):
-        name = str(asset.get("name", ""))
-        if predicate(name):
-            url = asset.get("browser_download_url")
-            if isinstance(url, str):
-                return url
-
-    raise SetupError(f"release does not contain {description}")
+    raise HearthstoneError(f"unexpected release metadata from {url}")
 
 
 def _stream_download(
@@ -223,13 +234,10 @@ def download(
     show_progress: bool | None = None,
 ) -> None:
     try:
-        if client is not None:
-            _stream_download(client, url, destination, show_progress=show_progress)
-        else:
-            with create_http_client(timeout=180.0) as owned_client:
-                _stream_download(owned_client, url, destination, show_progress=show_progress)
+        with borrow_http_client(client, timeout=180.0) as active:
+            _stream_download(active, url, destination, show_progress=show_progress)
     except (httpx2.HTTPError, OSError) as e:
-        raise SetupError(f"failed to download {url}: {e}") from e
+        raise HearthstoneError(f"failed to download {url}: {e}") from e
 
 
 def sha512(path: Path) -> str:
@@ -238,19 +246,11 @@ def sha512(path: Path) -> str:
 
 
 def safe_extract_tar(archive: Path, destination: Path) -> None:
-    destination_resolved = destination.resolve()
     with tarfile.open(archive, "r:gz") as bundle:
-        for member in bundle.getmembers():
-            target = (destination / member.name).resolve()
-            if not target.is_relative_to(destination_resolved):
-                raise SetupError(f"unsafe path in tar archive: {member.name}")
-
-            if member.issym() or member.islnk():
-                link_target = (target.parent / member.linkname).resolve()
-                if not link_target.is_relative_to(destination_resolved):
-                    raise SetupError(f"unsafe link in tar archive: {member.name}")
-
-        bundle.extractall(destination, filter="data")
+        try:
+            bundle.extractall(destination, filter="data")
+        except tarfile.FilterError as e:
+            raise HearthstoneError(f"unsafe entry in tar archive {archive.name}: {e}") from e
 
 
 class CasePreservingConfigParser(configparser.ConfigParser):
@@ -266,7 +266,7 @@ def read_ini_section(path: Path, section: str) -> dict[str, str]:
     try:
         parser.read(path, encoding="utf-8")
     except configparser.Error as e:
-        raise SetupError(f"cannot parse INI file {path}: {e}") from e
+        raise HearthstoneError(f"cannot parse INI file {path}: {e}") from e
 
     return dict(parser[section]) if parser.has_section(section) else {}
 
@@ -322,29 +322,3 @@ def update_ini_section(
 ) -> None:
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     ctx.write_text(path, replace_ini_section_values(text, section, values))
-
-
-def remove_ini_section(ctx: OperationContext, path: Path, section: str) -> None:
-    if not path.exists():
-        return
-
-    text = path.read_text(encoding="utf-8")
-    lines = text.splitlines(keepends=True)
-    header = f"[{section}]"
-    start = next(
-        (index for index, line in enumerate(lines) if line.rstrip("\r\n") == header),
-        None,
-    )
-    if start is None:
-        return
-
-    end = next(
-        (
-            index
-            for index in range(start + 1, len(lines))
-            if lines[index].startswith("[") and lines[index].rstrip("\r\n").endswith("]")
-        ),
-        len(lines),
-    )
-    del lines[start:end]
-    ctx.write_text(path, "".join(lines))

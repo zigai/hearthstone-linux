@@ -3,16 +3,17 @@ from __future__ import annotations
 import os
 import re
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from importlib.metadata import version as package_version
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 import tomlkit
 from platformdirs import user_config_path, user_data_path
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from hearthstone.errors import SetupError
+from hearthstone.errors import HearthstoneError
 
 APP_VERSION = package_version("hearthstone-linux")
 DEFAULT_PREFIX = Path.home() / "Games/Hearthstone"
@@ -29,6 +30,7 @@ BATTLE_NET_INSTALLER_URL = (
     "https://downloader.battle.net/download/getInstallerForGame"
     "?os=win&gameProgram=BATTLENET_APP&version=Live"
 )
+PROTON_VERSION_PATTERN = re.compile(r"GE-Proton[0-9A-Za-z._-]+")
 
 type KdeMode = Literal["auto", "enabled", "disabled"]
 
@@ -71,12 +73,12 @@ class RuntimeSettings(BaseModel):
         description="Optional extra environment variables passed to Wine/UMU launches.",
     )
 
-    model_config = {"extra": "forbid"}
+    model_config = ConfigDict(extra="forbid")
 
     @field_validator("proton_version")
     @classmethod
     def validate_proton_version(cls, value: str) -> str:
-        if not re.fullmatch(r"GE-Proton[0-9A-Za-z._-]+", value):
+        if not PROTON_VERSION_PATTERN.fullmatch(value):
             raise ValueError("proton_version must look like GE-Proton10-34")
 
         return value
@@ -163,11 +165,11 @@ class GameSettings(BaseModel):
         description="Win32 vertical window origin offset. Must be >= 0.",
     )
 
-    model_config = {"extra": "forbid"}
+    model_config = ConfigDict(extra="forbid")
 
     @field_validator("graphics_quality", mode="before")
     @classmethod
-    def parse_graphics_quality(cls, value: Any) -> int | None:
+    def parse_graphics_quality(cls, value: object) -> object:
         if value is None:
             return None
 
@@ -177,11 +179,11 @@ class GameSettings(BaseModel):
             if clean in mapping:
                 return mapping[clean]
 
-        return int(value)
+        return value
 
     @field_validator("vsync", mode="before")
     @classmethod
-    def parse_vsync(cls, value: Any) -> int | None:
+    def parse_vsync(cls, value: object) -> object:
         if value is None:
             return None
 
@@ -196,7 +198,7 @@ class GameSettings(BaseModel):
             if clean in ("false", "no", "off", "0"):
                 return 0
 
-        return int(value)
+        return value
 
     def to_options_map(self) -> dict[str, str]:
         mapping: dict[str, str] = {
@@ -253,7 +255,8 @@ class GameSettings(BaseModel):
 
     @classmethod
     def from_options_txt(cls, text: str) -> GameSettings:
-        data: dict[str, Any] = {}
+        """Import recognized options.txt values, dropping any this model would reject."""
+        data: dict[str, object] = {}
         int_fields = {
             "targetframerate": "target_frame_rate",
             "graphicsquality": "graphics_quality",
@@ -282,7 +285,14 @@ class GameSettings(BaseModel):
                 except ValueError:
                     pass
 
-        return cls.model_validate(data)
+        try:
+            return cls.model_validate(data)
+        except ValidationError as e:
+            rejected = {error["loc"][0] for error in e.errors() if error["loc"]}
+
+        return cls.model_validate(
+            {key: value for key, value in data.items() if key not in rejected}
+        )
 
 
 class DesktopSettings(BaseModel):
@@ -301,7 +311,7 @@ class DesktopSettings(BaseModel):
         description="Set Wine Control Panel\\Colors window/background colors to black (0 0 0).",
     )
 
-    model_config = {"extra": "forbid"}
+    model_config = ConfigDict(extra="forbid")
 
 
 class HdtSettings(BaseModel):
@@ -321,10 +331,10 @@ class HdtSettings(BaseModel):
         description="Replace negative TrackerWindowTop values with this Y coordinate (null disables).",
     )
 
-    model_config = {"extra": "forbid"}
+    model_config = ConfigDict(extra="forbid")
 
 
-def _to_toml_value(value: Any) -> Any:
+def _to_toml_value(value: object) -> object:
     if isinstance(value, Path):
         return str(value)
 
@@ -345,7 +355,7 @@ class HearthstoneConfig(BaseModel):
     desktop: DesktopSettings = Field(default_factory=DesktopSettings)
     hdt: HdtSettings = Field(default_factory=HdtSettings)
 
-    model_config = {"extra": "forbid"}
+    model_config = ConfigDict(extra="forbid")
 
     def to_toml(self, *, schema_ref: str = "./config.schema.json") -> str:
         document = tomlkit.document()
@@ -365,10 +375,7 @@ class HearthstoneConfig(BaseModel):
         return tomlkit.dumps(document)
 
 
-HearthstoneConfig.model_rebuild()
-
-
-def detect_windows_user(drive_c: Path, configured_user: str | None = None) -> str:
+def resolve_windows_user(drive_c: Path, configured_user: str | None = None) -> str:
     if configured_user:
         return configured_user
 
@@ -389,6 +396,27 @@ def detect_windows_user(drive_c: Path, configured_user: str | None = None) -> st
     return "steamuser"
 
 
+def merge_runtime_overrides(
+    runtime: RuntimeSettings, overrides: Mapping[str, object]
+) -> RuntimeSettings:
+    """Validate command-line overrides (None means not given) on top of configured runtime settings."""
+    given = {key: value for key, value in overrides.items() if value is not None}
+    try:
+        return RuntimeSettings.model_validate({**runtime.model_dump(exclude_unset=True), **given})
+    except ValidationError as e:
+        detail = describe_validation_error(e)
+
+    raise HearthstoneError(f"invalid runtime option: {detail}")
+
+
+def resolve_proton_dir(compatibility_tools: Path, proton_version: str) -> Path:
+    native = compatibility_tools / f"{proton_version}-{os.uname().machine}"
+    if (native / "proton").is_file():
+        return native
+
+    return compatibility_tools / proton_version
+
+
 @dataclass(frozen=True)
 class InstallConfig:
     compatibility_tools: Path
@@ -396,10 +424,11 @@ class InstallConfig:
     dry_run: bool
     hdt_version: str
     prefix: Path
+    proton_dir: Path
     proton_version: str
     scale: float
     verbose: bool
-    windows_user: str | None
+    windows_user: str
     yes: bool
 
     @property
@@ -420,21 +449,15 @@ class InstallConfig:
 
     @property
     def hdt_install_dir(self) -> Path:
-        return (
-            self.drive_c
-            / "users"
-            / self.resolved_windows_user
-            / "AppData/Local/HearthstoneDeckTracker"
-        )
+        return self.user_dir / "AppData/Local/HearthstoneDeckTracker"
 
     @property
     def hdt_profile_dir(self) -> Path:
-        return (
-            self.drive_c
-            / "users"
-            / self.resolved_windows_user
-            / "AppData/Roaming/HearthstoneDeckTracker"
-        )
+        return self.user_dir / "AppData/Roaming/HearthstoneDeckTracker"
+
+    @property
+    def hearthstone_data_dir(self) -> Path:
+        return self.user_dir / "AppData/Local/Blizzard/Hearthstone"
 
     @property
     def hearthstone_dir(self) -> Path:
@@ -445,24 +468,42 @@ class InstallConfig:
         return self.prefix / "launch-battlenet-and-hdt.bat"
 
     @property
-    def proton_dir(self) -> Path:
-        native = self.compatibility_tools / f"{self.proton_version}-{os.uname().machine}"
-        if (native / "proton").is_file():
-            return native
-
-        return self.compatibility_tools / self.proton_version
-
-    @property
-    def resolved_windows_user(self) -> str:
-        return detect_windows_user(self.drive_c, self.windows_user)
+    def user_dir(self) -> Path:
+        return self.drive_c / "users" / self.windows_user
 
 
-def validate_config(config: InstallConfig) -> None:
-    if not 0.5 <= config.scale <= 4.0:
-        raise SetupError("--scale must be between 0.5 and 4.0")
+def resolve_install_config(
+    runtime: RuntimeSettings,
+    *,
+    config_path: Path,
+    dry_run: bool = False,
+    verbose: bool = False,
+    yes: bool = False,
+) -> InstallConfig:
+    """Resolve validated runtime settings against the filesystem into concrete install paths."""
+    prefix = runtime.prefix.expanduser().resolve()
+    compatibility_tools = runtime.compatibility_tools.expanduser().resolve()
+    return InstallConfig(
+        compatibility_tools=compatibility_tools,
+        config_path=config_path,
+        dry_run=dry_run,
+        hdt_version=runtime.hdt_version,
+        prefix=prefix,
+        proton_dir=resolve_proton_dir(compatibility_tools, runtime.proton_version),
+        proton_version=runtime.proton_version,
+        scale=runtime.scale,
+        verbose=verbose,
+        windows_user=resolve_windows_user(prefix / "drive_c", runtime.windows_user),
+        yes=yes,
+    )
 
-    if not re.fullmatch(r"GE-Proton[0-9A-Za-z._-]+", config.proton_version):
-        raise SetupError("--proton-version must look like GE-Proton10-34")
+
+def describe_validation_error(error: ValidationError) -> str:
+    """Name each rejected field and the reason, without echoing rejected values."""
+    return "; ".join(
+        f"{'.'.join(str(part) for part in item['loc']) or 'config'}: {item['msg']}"
+        for item in error.errors(include_input=False, include_url=False)
+    )
 
 
 def load_config(config_path: Path) -> HearthstoneConfig:
@@ -471,12 +512,18 @@ def load_config(config_path: Path) -> HearthstoneConfig:
 
     try:
         raw = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        raise HearthstoneError(f"cannot read Hearthstone config {config_path}: {e}") from e
+
+    try:
         return HearthstoneConfig.model_validate(raw)
-    except (OSError, tomllib.TOMLDecodeError, ValidationError) as e:
-        raise SetupError(f"invalid Hearthstone config in {config_path}:\n{e}") from e
+    except ValidationError as e:
+        detail = describe_validation_error(e)
+
+    raise HearthstoneError(f"invalid Hearthstone config in {config_path}: {detail}")
 
 
-def export_config_schema() -> dict[str, Any]:
+def export_config_schema() -> dict[str, object]:
     schema = HearthstoneConfig.model_json_schema()
     schema["title"] = "Hearthstone Linux Config"
     schema["description"] = (

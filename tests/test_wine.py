@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from hearthstone import io, settings, wine
+
+
+def test_wine_session_selects_matching_prefix_and_preserves_env(
+    tmp_path: Path, install_config: settings.InstallConfig
+) -> None:
+    install_config.prefix.mkdir()
+    (install_config.prefix / "pfx").symlink_to(install_config.prefix, target_is_directory=True)
+    proc = tmp_path / "proc"
+    for pid, prefix in ((100, tmp_path / "other"), (200, install_config.prefix / "pfx")):
+        process = proc / str(pid)
+        process.mkdir(parents=True)
+        (process / "comm").write_text("wineserver\n")
+        (process / "environ").write_bytes(
+            f"WINEPREFIX={prefix}\0LD_LIBRARY_PATH=/runtime/lib\0VALUE=a=b\0".encode()
+        )
+
+    session = wine.find_wine_session(install_config, proc)
+    assert session is not None
+    pid, env = session
+    assert pid == 200
+    assert env["LD_LIBRARY_PATH"] == "/runtime/lib"
+    assert env["VALUE"] == "a=b"
+
+
+def test_proton_environment_applies_custom_dll_overrides_and_env(
+    install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PROTON_NO_NTSYNC", raising=False)
+    app_config = settings.HearthstoneConfig(
+        runtime=settings.RuntimeSettings(
+            dll_overrides={"winhttp": "n,b"},
+            env={"CUSTOM_FLAG": "1", "PROTON_NO_NTSYNC": "1"},
+        )
+    )
+    env = wine.proton_environment(install_config, app_config)
+    assert env["WINEDLLOVERRIDES"].endswith("winhttp=n,b")
+    assert env["CUSTOM_FLAG"] == "1"
+    assert env["PROTON_NO_NTSYNC"] == "1"
+    assert env["STEAM_COMPAT_INSTALL_PATH"].endswith("Battle.net")
+
+
+def test_proton_environment_omits_optional_overrides_by_default(
+    install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("WINEDLLOVERRIDES", raising=False)
+    monkeypatch.delenv("PROTON_NO_NTSYNC", raising=False)
+    env = wine.proton_environment(install_config, settings.HearthstoneConfig())
+    assert "WINEDLLOVERRIDES" not in env
+    assert "PROTON_NO_NTSYNC" not in env
+
+
+def test_has_native_dotnet_scopes_to_ndp_v4_full(install_config: settings.InstallConfig) -> None:
+    install_config.prefix.mkdir(parents=True)
+    reg = install_config.prefix / "system.reg"
+    reg.write_text('[Software\\\\Other]\n"Release"=dword:00080eb1\n')
+    assert not wine.has_native_dotnet(install_config.prefix)
+
+    reg.write_text(
+        "[Software\\\\Microsoft\\\\NET Framework Setup\\\\NDP\\\\v4\\\\Full]\n"
+        '"Release"=dword:00080eb1\n'
+    )
+    assert wine.has_native_dotnet(install_config.prefix)
+
+
+def test_configure_scaling_syncs_unity_registry_and_optional_dark_colors(
+    install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_config.prefix.mkdir(parents=True)
+    monkeypatch.setattr(wine, "umu_command", lambda: ["umu-run"])
+    monkeypatch.setattr(io.OperationContext, "run", lambda *args, **kwargs: None)
+
+    app_config = settings.HearthstoneConfig(
+        game=settings.GameSettings(
+            graphics_fullscreen=False,
+            graphics_width=3840,
+            graphics_height=2043,
+            winposx=0,
+            winposy=0,
+        ),
+        desktop=settings.DesktopSettings(dark_wine_colors=False),
+    )
+    wine.configure_scaling(io.OperationContext(install_config), app_config)
+
+    reg = (install_config.prefix / "display.reg").read_text(encoding="utf-8")
+    assert "[HKEY_CURRENT_USER\\Control Panel\\Colors]" not in reg
+    assert "[HKEY_CURRENT_USER\\Software\\Blizzard Entertainment\\Hearthstone]" in reg
+    assert '"Screenmanager Fullscreen mode_h3630240806"=dword:00000003' in reg
+    assert '"Screenmanager Resolution Width_h182942802"=dword:00000f00' in reg
+    assert '"Screenmanager Resolution Height_h2627697771"=dword:000007fb' in reg
+    assert '"Screenmanager Resolution Window Width_h2524650974"=dword:00000f00' in reg
+    assert '"Screenmanager Resolution Window Height_h1684712807"=dword:000007fb' in reg
+    assert '"Screenmanager Window Position X_h4088080503"=dword:00000000' in reg
+    assert '"Screenmanager Window Position Y_h4088080502"=dword:00000000' in reg
+
+    dark_config = app_config.model_copy(
+        update={"desktop": settings.DesktopSettings(dark_wine_colors=True)}
+    )
+    wine.configure_scaling(io.OperationContext(install_config), dark_config)
+    dark_reg = (install_config.prefix / "display.reg").read_text(encoding="utf-8")
+    assert "[HKEY_CURRENT_USER\\Control Panel\\Colors]" in dark_reg

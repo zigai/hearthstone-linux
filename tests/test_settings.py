@@ -1,0 +1,40 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from hearthstone import settings
+from hearthstone.errors import HearthstoneError
+
+
+def test_options_txt_import_drops_values_outside_config_limits() -> None:
+    game = settings.GameSettings.from_options_txt(
+        "targetframerate=500\ngraphicswidth=320\nvsync=2\ngraphicsquality=1\nwinposx=-40\n"
+    )
+    assert game.target_frame_rate is None
+    assert game.graphics_width is None
+    assert game.vsync is None
+    assert game.graphics_quality == 1
+    assert game.winposx == 0
+
+
+def test_invalid_config_names_field_without_echoing_value(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text('[runtime]\nscale = "secret-token-value"\n', encoding="utf-8")
+
+    with pytest.raises(HearthstoneError, match=r"runtime\.scale") as raised:
+        settings.load_config(path)
+
+    assert "secret-token-value" not in str(raised.value)
+
+
+def test_runtime_overrides_are_validated() -> None:
+    with pytest.raises(HearthstoneError, match="scale"):
+        settings.merge_runtime_overrides(settings.RuntimeSettings(), {"scale": 9.0})
+
+    merged = settings.merge_runtime_overrides(
+        settings.RuntimeSettings(scale=1.5), {"scale": None, "proton_version": "GE-Proton9-1"}
+    )
+    assert merged.scale == 1.5
+    assert merged.proton_version == "GE-Proton9-1"
