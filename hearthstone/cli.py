@@ -3,10 +3,11 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from typing import Literal
 
-from interfacy import ExecutableFlag, Interfacy
+from interfacy import ExecutableFlag, Interfacy, Param, params
 
-from hearthstone import overlay_helper
+from hearthstone import logs, overlay_helper
 from hearthstone.service import HearthstoneService, LaunchApp
 from hearthstone.settings import (
     APP_VERSION,
@@ -183,6 +184,133 @@ class HearthstoneCLI:
             print(f"[hearthstone] wrote schema to {output}")
         else:
             sys.stdout.write(rendered)
+
+    @params(
+        action=Param(kind="positional", metavar="[path|clear]"),
+        watch=Param(short="-w"),
+        lines=Param(short="-n", metavar="count", default_text="50"),
+        show_all=Param(long="--all", short="-a"),
+        level=Param(short="-l"),
+        component=Param(short="-c", metavar="name"),
+        exclude_component=Param(long="--exclude-component", short=False, metavar="name"),
+        since=Param(short="-s", metavar="time"),
+        until=Param(short=False, metavar="time"),
+        grep=Param(short="-g", metavar="regex"),
+        ignore_case=Param(long="--ignore-case", short="-i"),
+        yes=Param(short="-y"),
+        json_output=Param(long="--json", short=False),
+        pretty=Param(short=False),
+        relative=Param(short=False),
+    )
+    def logs(
+        self,
+        action: Literal["path", "clear"] | None = None,
+        *,
+        watch: bool = False,
+        lines: int | None = None,
+        show_all: bool = False,
+        level: Literal["trace", "debug", "info", "warn", "warning", "error"] | None = None,
+        component: list[str] | None = None,
+        exclude_component: list[str] | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        grep: str | None = None,
+        ignore_case: bool = False,
+        invert_match: bool = False,
+        relative: bool = False,
+        utc: bool = False,
+        no_wrap: bool = False,
+        json_output: bool = False,
+        pretty: bool = False,
+        yes: bool = False,
+    ) -> None:
+        """View, watch, locate (path), or clear (clear) the launch logs in <prefix>/logs.
+
+        Args:
+            action: Print log file paths (path) or truncate logs and rotated backups (clear).
+            watch: Continue displaying new log records.
+            lines: Most recent lines to display (0 for none, max 100000).
+            show_all: Display all retained log lines without limit.
+            level: Minimum log level.
+            component: Include only these components (battlenet, hearthstone, hdt, all); space- or comma-separated.
+            exclude_component: Exclude these components; space- or comma-separated.
+            since: Records at or after a duration (15m, 2h, 1d, 1w2d3h), today, yesterday, or timestamp.
+            until: Records at or before a duration, today, yesterday, or timestamp.
+            grep: Match records against a regular expression.
+            ignore_case: Ignore case when matching --grep.
+            invert_match: Select records that do not match --grep.
+            relative: Show relative timestamps.
+            utc: Use UTC instead of local time.
+            no_wrap: Do not wrap long lines to terminal width.
+            json_output: Emit JSON Lines records (path and clear: one JSON object).
+            pretty: Pretty-print --json output.
+            yes: Skip the confirmation prompt for clear.
+        """
+        components = ",".join(component) if component else None
+        excluded = ",".join(exclude_component) if exclude_component else None
+        if action is None:
+            options = logs.parse_view_options(
+                watch=watch,
+                lines=lines,
+                show_all=show_all,
+                level=level,
+                component=components,
+                exclude_component=excluded,
+                since=since,
+                until=until,
+                grep=grep,
+                ignore_case=ignore_case,
+                invert_match=invert_match,
+                relative=relative,
+                utc=utc,
+                no_wrap=no_wrap,
+                json_output=json_output,
+                pretty=pretty,
+            )
+            logs.reject_flags("logs", {"--yes": yes})
+            log_dir = self._build_service().config.log_dir
+            try:
+                logs.view_logs(log_dir, options, sys.stdout)
+            except BrokenPipeError:
+                logs.discard_stdout()
+            return
+
+        logs.validate_json_flags(json_output=json_output, pretty=pretty)
+        shared = {
+            "--watch": watch,
+            "--lines": lines is not None,
+            "--all": show_all,
+            "--level": level is not None,
+            "--exclude-component": bool(exclude_component),
+            "--since": since is not None,
+            "--until": until is not None,
+            "--grep": grep is not None,
+            "--ignore-case": ignore_case,
+            "--invert-match": invert_match,
+            "--relative": relative,
+            "--utc": utc,
+            "--no-wrap": no_wrap,
+        }
+        if action == "path":
+            logs.reject_flags("logs path", {**shared, "--component": bool(component), "--yes": yes})
+            log_dir = self._build_service().config.log_dir
+            logs.print_log_paths(log_dir, sys.stdout, json_output=json_output, pretty=pretty)
+            return
+
+        logs.reject_flags("logs clear", shared)
+        selected = logs.parse_components(components) or logs.LOG_COMPONENTS
+        log_dir = self._build_service().config.log_dir
+        if not logs.confirm_clear(
+            selected,
+            yes=yes,
+            json_output=json_output,
+            stdin=sys.stdin,
+            stderr=sys.stderr,
+        ):
+            return
+
+        logs.clear_logs(log_dir, selected)
+        logs.report_cleared(log_dir, selected, sys.stdout, json_output=json_output, pretty=pretty)
 
     def overlay_helper(self, *, idle_timeout: float = 30.0) -> None:
         """Run the D-Bus X11 input-shape helper for unmanaged HDT overlays.

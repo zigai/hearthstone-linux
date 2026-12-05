@@ -468,6 +468,10 @@ class InstallConfig:
         return self.prefix / "launch-battlenet-and-hdt.bat"
 
     @property
+    def log_dir(self) -> Path:
+        return self.prefix / "logs"
+
+    @property
     def user_dir(self) -> Path:
         return self.drive_c / "users" / self.windows_user
 

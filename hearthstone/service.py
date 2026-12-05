@@ -93,9 +93,13 @@ def confirm_hdt_update(config: InstallConfig) -> None:
         raise HearthstoneError("cancelled")
 
 
+def previous_log_path(path: Path) -> Path:
+    return path.with_suffix(".prev.log")
+
+
 def rotate_log(path: Path) -> None:
     if path.is_file() and path.stat().st_size > 0:
-        previous = path.with_suffix(".prev.log")
+        previous = previous_log_path(path)
         try:
             path.replace(previous)
         except OSError:
@@ -213,7 +217,7 @@ class HearthstoneService:
                 *arguments,
             ]
 
-        log_dir = config.prefix / "logs"
+        log_dir = config.log_dir
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = log_dir / f"{app}.log"
         rotate_log(log_path)
