@@ -56,6 +56,29 @@ def test_proton_environment_omits_optional_overrides_by_default(
     assert "PROTON_NO_NTSYNC" not in env
 
 
+def test_proton_environment_strips_inherited_vulkan_driver_filters_unless_configured(
+    install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VK_DRIVER_FILES", "/usr/share/vulkan/icd.d/nvidia_icd.json")
+    monkeypatch.setenv("VK_ICD_FILENAMES", "/usr/share/vulkan/icd.d/nvidia_icd.json")
+
+    default_env = wine.proton_environment(install_config, settings.HearthstoneConfig())
+    assert "VK_DRIVER_FILES" not in default_env
+    assert "VK_ICD_FILENAMES" not in default_env
+
+    configured = settings.HearthstoneConfig(
+        runtime=settings.RuntimeSettings(
+            env={
+                "VK_DRIVER_FILES": "/custom/icd.json",
+                "VK_ICD_FILENAMES": "/custom/legacy.json",
+            }
+        )
+    )
+    configured_env = wine.proton_environment(install_config, configured)
+    assert configured_env["VK_DRIVER_FILES"] == "/custom/icd.json"
+    assert configured_env["VK_ICD_FILENAMES"] == "/custom/legacy.json"
+
+
 def test_has_native_dotnet_scopes_to_ndp_v4_full(install_config: settings.InstallConfig) -> None:
     install_config.prefix.mkdir(parents=True)
     reg = install_config.prefix / "system.reg"

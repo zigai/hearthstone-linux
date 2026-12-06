@@ -29,7 +29,13 @@ def proton_environment(
     app_config: HearthstoneConfig | None = None,
 ) -> dict[str, str]:
     env = os.environ.copy()
-    for key in ("WINE_DISABLE_FULLSCREEN_HACK", "PROTON_REMOTE_DEBUG"):
+    # Desktop Vulkan ICD filters can hide 32-bit drivers that 32-bit Battle.net needs.
+    for key in (
+        "WINE_DISABLE_FULLSCREEN_HACK",
+        "PROTON_REMOTE_DEBUG",
+        "VK_DRIVER_FILES",
+        "VK_ICD_FILENAMES",
+    ):
         env.pop(key, None)
 
     env.update(
