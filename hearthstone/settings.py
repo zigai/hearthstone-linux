@@ -325,6 +325,16 @@ class HdtSettings(BaseModel):
         default=True,
         description="Set HideMenuOverlayInBackground in HDT config.xml.",
     )
+    overlay_card_animations: bool = Field(
+        default=False,
+        description="Enable OverlayCardAnimations and OverlayCardAnimationsOpacity in HDT config.xml.",
+    )
+    max_worker_threads: int | None = Field(
+        default=32,
+        ge=2,
+        le=64,
+        description="Cap HDT's .NET Framework ThreadPool worker threads and disable CLR spin-waiting under Wine (null disables).",
+    )
     clamp_negative_top: int | None = Field(
         default=0,
         ge=0,

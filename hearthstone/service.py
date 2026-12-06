@@ -11,6 +11,7 @@ from hearthstone.apps import (
     configure_battlenet_game_arguments,
     configure_hdt_and_logs,
     configure_hearthstone_options,
+    hdt_clr_environment,
     install_battle_net,
     install_hdt,
     install_proton,
@@ -175,7 +176,7 @@ class HearthstoneService:
 
         confirm_hdt_update(config)
         install_hdt(self._ctx, hdt_url, self._app_config)
-        write_launcher(self._ctx)
+        write_launcher(self._ctx, self._app_config.hdt)
         self._announce_backups()
         if config.dry_run:
             self._ctx.announce("dry run complete; no changes were made")
@@ -216,6 +217,9 @@ class HearthstoneService:
                 str(session_wine_binary(config, pid, env)),
                 *arguments,
             ]
+
+        if app == "hdt":
+            env = {**env, **hdt_clr_environment(self._app_config.hdt)}
 
         log_dir = config.log_dir
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -287,7 +291,7 @@ class HearthstoneService:
         self._app_config = configure_hearthstone_options(self._ctx, self._app_config)
         configure_battlenet_game_arguments(self._ctx)
         configure_hdt_and_logs(self._ctx, self._app_config.hdt)
-        write_launcher(self._ctx)
+        write_launcher(self._ctx, self._app_config.hdt)
         configure_scaling(self._ctx, self._app_config)
         configure_desktop(self._ctx)
         if should_manage_kde(self._app_config.desktop.kde, skip_kde=skip_kde):

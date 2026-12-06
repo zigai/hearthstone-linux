@@ -136,9 +136,43 @@ def test_configure_hdt_respects_hdt_settings(install_config: settings.InstallCon
     result = profile.read_text()
     assert "<HideInBackground>true</HideInBackground>" in result
     assert "<HideMenuOverlayInBackground>true</HideMenuOverlayInBackground>" in result
+    assert "<OverlayCardAnimations>false</OverlayCardAnimations>" in result
+    assert "<OverlayCardAnimationsOpacity>false</OverlayCardAnimationsOpacity>" in result
     assert "<TrackerWindowLeft>2262</TrackerWindowLeft>" in result
     assert "<TrackerWindowTop>150</TrackerWindowTop>" in result
     assert "<OverlayPlayerScaling>135</OverlayPlayerScaling>" in result
+
+
+def test_write_launcher_scopes_clr_limits_to_hdt_with_hex_worker_count(
+    install_config: settings.InstallConfig,
+) -> None:
+    apps.write_launcher(
+        io.OperationContext(install_config),
+        settings.HdtSettings(max_worker_threads=16),
+    )
+    lines = install_config.launcher.read_text().splitlines()
+    hdt_line = next(i for i, line in enumerate(lines) if "HearthstoneDeckTracker.exe" in line)
+    bnet_line = next(i for i, line in enumerate(lines) if "Battle.net.exe" in line)
+
+    before_hdt = lines[:hdt_line]
+    between = lines[hdt_line + 1 : bnet_line]
+    assert 'set "COMPlus_SpinLimitConstant=0"' in before_hdt
+    assert 'set "COMPlus_ThreadPool_UnfairSemaphoreSpinLimit=0"' in before_hdt
+    assert 'set "COMPlus_ThreadPool_ForceMinWorkerThreads=2"' in before_hdt
+    assert 'set "COMPlus_ThreadPool_ForceMaxWorkerThreads=10"' in before_hdt
+    assert 'set "COMPlus_SpinLimitConstant="' in between
+    assert 'set "COMPlus_ThreadPool_ForceMaxWorkerThreads="' in between
+
+
+def test_write_launcher_omits_clr_limits_when_disabled(
+    install_config: settings.InstallConfig,
+) -> None:
+    apps.write_launcher(
+        io.OperationContext(install_config),
+        settings.HdtSettings(max_worker_threads=None),
+    )
+    text = install_config.launcher.read_text()
+    assert "COMPlus_" not in text
 
 
 def test_proton_install_verifies_sha512_and_returns_native_dir(

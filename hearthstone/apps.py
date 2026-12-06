@@ -227,11 +227,17 @@ def configure_hdt_and_logs(ctx: OperationContext, hdt_settings: HdtSettings) -> 
     config_path = ctx.config.hdt_profile_dir / "config.xml"
     hide_bg = str(hdt_settings.hide_in_background).lower()
     hide_menu = str(hdt_settings.hide_menu_overlay_in_background).lower()
+    card_animations = str(hdt_settings.overlay_card_animations).lower()
     if config_path.exists():
         update_hdt_config(
             ctx,
             config_path,
-            {"HideInBackground": hide_bg, "HideMenuOverlayInBackground": hide_menu},
+            {
+                "HideInBackground": hide_bg,
+                "HideMenuOverlayInBackground": hide_menu,
+                "OverlayCardAnimations": card_animations,
+                "OverlayCardAnimationsOpacity": card_animations,
+            },
             tracker_top_floor=hdt_settings.clamp_negative_top,
         )
     else:
@@ -244,6 +250,8 @@ def configure_hdt_and_logs(ctx: OperationContext, hdt_settings: HdtSettings) -> 
             "  <UseHardwareAcceleration>false</UseHardwareAcceleration>\n"
             f"  <HideInBackground>{hide_bg}</HideInBackground>\n"
             f"  <HideMenuOverlayInBackground>{hide_menu}</HideMenuOverlayInBackground>\n"
+            f"  <OverlayCardAnimations>{card_animations}</OverlayCardAnimations>\n"
+            f"  <OverlayCardAnimationsOpacity>{card_animations}</OverlayCardAnimationsOpacity>\n"
             "</Config>\n"
         )
         ctx.write_text(config_path, minimal)
@@ -325,14 +333,35 @@ def configure_battlenet_game_arguments(ctx: OperationContext) -> None:
     ctx.write_json(path, config)
 
 
-def write_launcher(ctx: OperationContext) -> None:
+def hdt_clr_environment(hdt_settings: HdtSettings) -> dict[str, str]:
+    """Return .NET Framework COMPlus environment variables that limit HDT spin-waiting under Wine."""
+    limit = hdt_settings.max_worker_threads
+    if limit is None:
+        return {}
+
+    # .NET Framework parses COMPlus_ numeric settings as hexadecimal.
+    return {
+        "COMPlus_SpinLimitConstant": "0",
+        "COMPlus_SpinLimitProcFactor": "0",
+        "COMPlus_SpinLimitProcCap": "0",
+        "COMPlus_ThreadPool_UnfairSemaphoreSpinLimit": "0",
+        "COMPlus_ThreadPool_ForceMinWorkerThreads": format(min(2, limit), "x"),
+        "COMPlus_ThreadPool_ForceMaxWorkerThreads": format(limit, "x"),
+    }
+
+
+def write_launcher(ctx: OperationContext, hdt_settings: HdtSettings | None = None) -> None:
     scale = format(ctx.config.scale, "g")
-    text = f"""@echo off
-rem Settings belong to the applications; launching must never rewrite them.
-rem Keep the exec value quoted inside the Windows command line.
-set "HS_GAME_ARG="
-if /I "%~1"=="hearthstone" set HS_GAME_ARG=--exec="launch WTCG"
-tasklist | find "HearthstoneDeckTracker.exe" >NUL || start "" "%LOCALAPPDATA%\\HearthstoneDeckTracker\\HearthstoneDeckTracker.exe"
-start "" "C:\\Program Files (x86)\\Battle.net\\Battle.net.exe" --disable-gpu --disable-gpu-compositing --force-device-scale-factor={scale} %HS_GAME_ARG%
-"""
-    ctx.write_text(ctx.config.launcher, text)
+    clr_env = hdt_clr_environment(hdt_settings or HdtSettings())
+    lines = [
+        "@echo off",
+        "rem Settings belong to the applications; launching must never rewrite them.",
+        "rem Keep the exec value quoted inside the Windows command line.",
+        'set "HS_GAME_ARG="',
+        'if /I "%~1"=="hearthstone" set HS_GAME_ARG=--exec="launch WTCG"',
+        *(f'set "{key}={value}"' for key, value in clr_env.items()),
+        'tasklist | find "HearthstoneDeckTracker.exe" >NUL || start "" "%LOCALAPPDATA%\\HearthstoneDeckTracker\\HearthstoneDeckTracker.exe"',
+        *(f'set "{key}="' for key in clr_env),
+        f'start "" "C:\\Program Files (x86)\\Battle.net\\Battle.net.exe" --disable-gpu --disable-gpu-compositing --force-device-scale-factor={scale} %HS_GAME_ARG%',
+    ]
+    ctx.write_text(ctx.config.launcher, "\n".join(lines) + "\n")

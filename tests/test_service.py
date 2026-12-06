@@ -42,9 +42,9 @@ def test_launch_joins_existing_wine_sandbox_with_matching_proton_binary(
         "--preserve-credentials",
         str(other_wine),
     ]
-    assert kwargs["env"] == env
     assert (log_dir / f"{app}.prev.log").read_text() == "previous\n"
     if app == "hearthstone":
+        assert kwargs["env"] == env
         assert command[7:] == [
             "cmd.exe",
             "/c",
@@ -52,6 +52,15 @@ def test_launch_joins_existing_wine_sandbox_with_matching_proton_binary(
             "hearthstone",
         ]
     else:
+        assert kwargs["env"] == {
+            **env,
+            "COMPlus_SpinLimitConstant": "0",
+            "COMPlus_SpinLimitProcFactor": "0",
+            "COMPlus_SpinLimitProcCap": "0",
+            "COMPlus_ThreadPool_UnfairSemaphoreSpinLimit": "0",
+            "COMPlus_ThreadPool_ForceMinWorkerThreads": "2",
+            "COMPlus_ThreadPool_ForceMaxWorkerThreads": "20",
+        }
         assert command[7:] == [str(install_config.hdt_exe)]
 
 
