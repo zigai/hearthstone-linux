@@ -10,11 +10,9 @@ from hearthstone import apps, io, settings
 from hearthstone.errors import HearthstoneError
 
 
-def use_transport(monkeypatch: pytest.MonkeyPatch, transport: httpx2.BaseTransport) -> None:
-    monkeypatch.setattr(
-        apps,
-        "create_http_client",
-        lambda *, timeout=30.0: io.create_http_client(timeout=timeout, transport=transport),
+def installer_http() -> io.HttpClient:
+    return io.HttpClient(
+        transport=httpx2.MockTransport(lambda _request: httpx2.Response(200, content=b"x"))
     )
 
 
@@ -25,9 +23,6 @@ def test_install_hdt_runs_velopack_installer_and_enables_updates(
     profile.parent.mkdir(parents=True)
     profile.write_text("<Config><CheckForUpdates>false</CheckForUpdates></Config>")
     monkeypatch.setattr(apps, "umu_command", lambda: ["umu-run"])
-    use_transport(
-        monkeypatch, httpx2.MockTransport(lambda _request: httpx2.Response(200, content=b"x"))
-    )
 
     def fake_run(self, command, *, env=None, check=True):
         del self, env, check
@@ -41,7 +36,11 @@ def test_install_hdt_runs_velopack_installer_and_enables_updates(
     monkeypatch.setattr(io.OperationContext, "run", fake_run)
 
     ctx = io.OperationContext(install_config)
-    apps.install_hdt(ctx, "https://example.invalid/HDT-Installer.exe", settings.HearthstoneConfig())
+    with installer_http() as http:
+        apps.install_hdt(
+            ctx, http, "https://example.invalid/HDT-Installer.exe", settings.HearthstoneConfig()
+        )
+
     assert install_config.hdt_current_exe.read_bytes() == b"new-hdt"
     assert "<CheckForUpdates>true</CheckForUpdates>" in profile.read_text()
     assert ctx.backup_root is not None
@@ -51,14 +50,15 @@ def test_install_hdt_fails_when_velopack_payload_is_incomplete(
     install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(apps, "umu_command", lambda: ["umu-run"])
-    use_transport(
-        monkeypatch, httpx2.MockTransport(lambda _request: httpx2.Response(200, content=b"x"))
-    )
     monkeypatch.setattr(io.OperationContext, "run", lambda *args, **kwargs: None)
 
-    with pytest.raises(HearthstoneError, match="complete Velopack installation"):
+    with (
+        installer_http() as http,
+        pytest.raises(HearthstoneError, match="complete Velopack installation"),
+    ):
         apps.install_hdt(
             io.OperationContext(install_config),
+            http,
             "https://example.invalid/HDT-Installer.exe",
             settings.HearthstoneConfig(),
         )
@@ -177,7 +177,7 @@ def test_write_launcher_omits_clr_limits_when_disabled(
 
 
 def test_proton_install_verifies_sha512_and_returns_native_dir(
-    tmp_path: Path, install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, install_config: settings.InstallConfig
 ) -> None:
     native_name = f"{install_config.proton_version}-{apps.os.uname().machine}"
     payload = tmp_path / "payload" / native_name
@@ -205,9 +205,9 @@ def test_proton_install_verifies_sha512_and_returns_native_dir(
 
         return httpx2.Response(200, content=checksum_bytes)
 
-    use_transport(monkeypatch, httpx2.MockTransport(handler))
+    with io.HttpClient(transport=httpx2.MockTransport(handler)) as http:
+        proton_dir = apps.install_proton(io.OperationContext(install_config), http)
 
-    proton_dir = apps.install_proton(io.OperationContext(install_config))
     assert proton_dir == install_config.compatibility_tools / native_name
     assert (proton_dir / "proton").read_text() == "native runner"
 

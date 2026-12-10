@@ -10,9 +10,10 @@ import tarfile
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import TracebackType
+from typing import Self
 
 import httpx2
 from pydantic import BaseModel, ValidationError
@@ -147,97 +148,87 @@ class GithubRelease(BaseModel):
         raise HearthstoneError(f"release does not contain {description}")
 
 
-def create_http_client(
-    *,
-    timeout: float = 30.0,
-    transport: httpx2.BaseTransport | None = None,
-) -> httpx2.Client:
-    return httpx2.Client(
-        headers={"User-Agent": f"hearthstone-linux/{APP_VERSION}"},
-        follow_redirects=True,
-        timeout=timeout,
-        transport=transport,
-    )
+DOWNLOAD_TIMEOUT_S = 180.0
 
 
-def borrow_http_client(
-    client: httpx2.Client | None, *, timeout: float
-) -> AbstractContextManager[httpx2.Client]:
-    """Use the caller's client without closing it, or own a new one for the block."""
-    if client is not None:
-        return nullcontext(client)
+class HttpClient:
+    """Pooled HTTP session for GitHub release metadata and file downloads."""
 
-    return create_http_client(timeout=timeout)
+    def __init__(
+        self,
+        *,
+        timeout: float = 30.0,
+        transport: httpx2.BaseTransport | None = None,
+    ) -> None:
+        self._client = httpx2.Client(
+            headers={"User-Agent": f"hearthstone-linux/{APP_VERSION}"},
+            follow_redirects=True,
+            timeout=timeout,
+            transport=transport,
+        )
 
+    def __enter__(self) -> Self:
+        return self
 
-def fetch_json(url: str, *, client: httpx2.Client | None = None) -> object:
-    try:
-        with borrow_http_client(client, timeout=30.0) as active:
-            response = active.get(url, headers={"Accept": "application/vnd.github+json"})
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._client.close()
+
+    def download(self, url: str, destination: Path, *, show_progress: bool | None = None) -> None:
+        try:
+            self._stream_download(url, destination, show_progress=show_progress)
+        except (httpx2.HTTPError, OSError) as e:
+            raise HearthstoneError(f"failed to download {url}: {e}") from e
+
+    def fetch_github_release(self, repository: str, tag: str | None = None) -> GithubRelease:
+        suffix = "latest" if tag is None else f"tags/{tag}"
+        url = f"https://api.github.com/repos/{repository}/releases/{suffix}"
+        payload = self.fetch_json(url)
+        try:
+            return GithubRelease.model_validate(payload)
+        except ValidationError:
+            pass
+
+        raise HearthstoneError(f"unexpected release metadata from {url}")
+
+    def fetch_json(self, url: str) -> object:
+        try:
+            response = self._client.get(url, headers={"Accept": "application/vnd.github+json"})
             response.raise_for_status()
             return response.json()
-    except (httpx2.HTTPError, ValueError) as e:
-        raise HearthstoneError(f"failed to fetch {url}: {e}") from e
+        except (httpx2.HTTPError, ValueError) as e:
+            raise HearthstoneError(f"failed to fetch {url}: {e}") from e
 
-
-def fetch_github_release(
-    repository: str,
-    tag: str | None = None,
-    *,
-    client: httpx2.Client | None = None,
-) -> GithubRelease:
-    suffix = "latest" if tag is None else f"tags/{tag}"
-    url = f"https://api.github.com/repos/{repository}/releases/{suffix}"
-    payload = fetch_json(url, client=client)
-    try:
-        return GithubRelease.model_validate(payload)
-    except ValidationError:
-        pass
-
-    raise HearthstoneError(f"unexpected release metadata from {url}")
-
-
-def _stream_download(
-    client: httpx2.Client,
-    url: str,
-    destination: Path,
-    *,
-    show_progress: bool | None,
-) -> None:
-    with client.stream("GET", url) as response:
-        response.raise_for_status()
-        raw_length = response.headers.get("content-length")
-        total = int(raw_length) if raw_length and raw_length.isdigit() else None
-        disable_progress = not sys.stderr.isatty() if show_progress is None else not show_progress
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        with (
-            destination.open("wb") as output,
-            tqdm(
-                total=total,
-                unit="B",
-                unit_scale=True,
-                unit_divisor=1024,
-                desc=destination.name,
-                disable=disable_progress,
-            ) as progress,
-        ):
-            for chunk in response.iter_bytes(chunk_size=1024 * 1024):
-                output.write(chunk)
-                progress.update(len(chunk))
-
-
-def download(
-    url: str,
-    destination: Path,
-    *,
-    client: httpx2.Client | None = None,
-    show_progress: bool | None = None,
-) -> None:
-    try:
-        with borrow_http_client(client, timeout=180.0) as active:
-            _stream_download(active, url, destination, show_progress=show_progress)
-    except (httpx2.HTTPError, OSError) as e:
-        raise HearthstoneError(f"failed to download {url}: {e}") from e
+    def _stream_download(self, url: str, destination: Path, *, show_progress: bool | None) -> None:
+        with self._client.stream("GET", url, timeout=DOWNLOAD_TIMEOUT_S) as response:
+            response.raise_for_status()
+            raw_length = response.headers.get("content-length")
+            total = int(raw_length) if raw_length and raw_length.isdigit() else None
+            disable_progress = (
+                not sys.stderr.isatty() if show_progress is None else not show_progress
+            )
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with (
+                destination.open("wb") as output,
+                tqdm(
+                    total=total,
+                    unit="B",
+                    unit_scale=True,
+                    unit_divisor=1024,
+                    desc=destination.name,
+                    disable=disable_progress,
+                ) as progress,
+            ):
+                for chunk in response.iter_bytes(chunk_size=1024 * 1024):
+                    output.write(chunk)
+                    progress.update(len(chunk))
 
 
 def sha512(path: Path) -> str:
@@ -256,19 +247,6 @@ def safe_extract_tar(archive: Path, destination: Path) -> None:
 class CasePreservingConfigParser(configparser.ConfigParser):
     def optionxform(self, optionstr: str) -> str:
         return optionstr
-
-
-def read_ini_section(path: Path, section: str) -> dict[str, str]:
-    if not path.exists():
-        return {}
-
-    parser = CasePreservingConfigParser(interpolation=None, strict=False)
-    try:
-        parser.read(path, encoding="utf-8")
-    except configparser.Error as e:
-        raise HearthstoneError(f"cannot parse INI file {path}: {e}") from e
-
-    return dict(parser[section]) if parser.has_section(section) else {}
 
 
 def replace_ini_section_values(text: str, section: str, values: dict[str, str]) -> str:
@@ -317,8 +295,28 @@ def replace_ini_section_values(text: str, section: str, values: dict[str, str]) 
     return "".join(lines)
 
 
-def update_ini_section(
-    ctx: OperationContext, path: Path, section: str, values: dict[str, str]
-) -> None:
-    text = path.read_text(encoding="utf-8") if path.exists() else ""
-    ctx.write_text(path, replace_ini_section_values(text, section, values))
+class IniFile:
+    """Case-preserving INI document edited in memory and written back atomically."""
+
+    def __init__(self, path: Path, text: str) -> None:
+        self.path = path
+        self._text = text
+
+    @classmethod
+    def load(cls, path: Path) -> IniFile:
+        return cls(path, path.read_text(encoding="utf-8") if path.exists() else "")
+
+    def save(self, ctx: OperationContext) -> None:
+        ctx.write_text(self.path, self._text)
+
+    def section(self, name: str) -> dict[str, str]:
+        parser = CasePreservingConfigParser(interpolation=None, strict=False)
+        try:
+            parser.read_string(self._text, source=str(self.path))
+        except configparser.Error as e:
+            raise HearthstoneError(f"cannot parse INI file {self.path}: {e}") from e
+
+        return dict(parser[name]) if parser.has_section(name) else {}
+
+    def update_section(self, name: str, values: dict[str, str]) -> None:
+        self._text = replace_ini_section_values(self._text, name, values)

@@ -59,12 +59,13 @@ def test_install_system_packages_debian_runs_apt_and_umu_zipapp(
     monkeypatch.setattr(
         distro,
         "install_umu_zipapp",
-        lambda _ctx: umu_calls.append(True) or (tmp_path / "umu-run"),
+        lambda _ctx, _http: umu_calls.append(True) or (tmp_path / "umu-run"),
     )
 
-    distro.install_system_packages(
-        io.OperationContext(install_config), os_release_path=release_file
-    )
+    with io.HttpClient() as http:
+        distro.install_system_packages(
+            io.OperationContext(install_config), http, os_release_path=release_file
+        )
     assert ran[0] == ["sudo", "apt-get", "update"]
     assert ran[1][:4] == ["sudo", "apt-get", "install", "-y"]
     assert "wine" in ran[1]
@@ -103,11 +104,9 @@ def test_install_umu_zipapp_extracts_executable(
         return httpx2.Response(200, content=archive_bytes)
 
     destination = tmp_path / "bin/umu-run"
-    with io.create_http_client(transport=httpx2.MockTransport(handler)) as client:
+    with io.HttpClient(transport=httpx2.MockTransport(handler)) as http:
         installed = distro.install_umu_zipapp(
-            io.OperationContext(install_config),
-            destination=destination,
-            client=client,
+            io.OperationContext(install_config), http, destination=destination
         )
 
     assert installed == destination

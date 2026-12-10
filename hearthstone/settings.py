@@ -34,6 +34,7 @@ PROTON_VERSION_PATTERN = re.compile(r"GE-Proton[0-9A-Za-z._-]+")
 
 type GraphicsQuality = Literal["low", "medium", "high"]
 type KdeMode = Literal["auto", "enabled", "disabled"]
+type LaunchApp = Literal["all", "battlenet", "hearthstone", "hdt"]
 
 GRAPHICS_QUALITY_OPTIONS: dict[GraphicsQuality, str] = {
     "low": "0",

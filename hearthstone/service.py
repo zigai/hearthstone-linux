@@ -2,12 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
-from typing import Literal
 
 from hearthstone.apps import (
     configure_battlenet_game_arguments,
@@ -27,27 +25,26 @@ from hearthstone.desktop import (
 )
 from hearthstone.distro import find_umu_run, install_system_packages, should_manage_kde
 from hearthstone.errors import ExternalCommandError, HearthstoneError
-from hearthstone.io import OperationContext
+from hearthstone.io import HttpClient, OperationContext
+from hearthstone.logs import LogStore
 from hearthstone.settings import (
     HearthstoneConfig,
     InstallConfig,
+    LaunchApp,
     resolve_windows_user,
 )
 from hearthstone.wine import (
+    WineSession,
     configure_scaling,
     ensure_prefix,
     find_running_windows_programs,
-    find_wine_session,
     has_native_dotnet,
     install_dotnet,
     proton_environment,
-    session_wine_binary,
     systemd_display_environment,
     umu_command,
     windows_path,
 )
-
-type LaunchApp = Literal["all", "battlenet", "hearthstone", "hdt"]
 
 
 def confirm_install(config: InstallConfig) -> None:
@@ -94,19 +91,6 @@ def confirm_hdt_update(config: InstallConfig) -> None:
     answer = input("Replace HDT with the requested release? [y/N] ").strip().lower()
     if answer not in {"y", "yes"}:
         raise HearthstoneError("cancelled")
-
-
-def previous_log_path(path: Path) -> Path:
-    return path.with_suffix(".prev.log")
-
-
-def rotate_log(path: Path) -> None:
-    if path.is_file() and path.stat().st_size > 0:
-        previous = previous_log_path(path)
-        try:
-            path.replace(previous)
-        except OSError:
-            pass
 
 
 def _digest(payload: object) -> str:
@@ -202,28 +186,29 @@ class HearthstoneService:
         skip_proton: bool,
     ) -> None:
         confirm_install(self.config)
-        if not skip_packages:
-            install_system_packages(self._ctx)
+        with HttpClient() as http:
+            if not skip_packages:
+                install_system_packages(self._ctx, http)
 
-        if not skip_proton:
-            proton_dir = install_proton(self._ctx)
-            self._ctx.config = replace(self.config, proton_dir=proton_dir)
+            if not skip_proton:
+                proton_dir = install_proton(self._ctx, http)
+                self._ctx.config = replace(self.config, proton_dir=proton_dir)
 
-        ensure_prefix(self._ctx, self._app_config)
-        self._ctx.config = replace(
-            self.config,
-            windows_user=resolve_windows_user(
-                self.config.drive_c, self._app_config.runtime.windows_user
-            ),
-        )
-        if not skip_dotnet:
-            install_dotnet(self._ctx, self._app_config)
+            ensure_prefix(self._ctx, self._app_config)
+            self._ctx.config = replace(
+                self.config,
+                windows_user=resolve_windows_user(
+                    self.config.drive_c, self._app_config.runtime.windows_user
+                ),
+            )
+            if not skip_dotnet:
+                install_dotnet(self._ctx, self._app_config)
 
-        if not skip_battlenet:
-            install_battle_net(self._ctx, battlenet_url, self._app_config)
+            if not skip_battlenet:
+                install_battle_net(self._ctx, http, battlenet_url, self._app_config)
 
-        if not skip_hdt:
-            install_hdt(self._ctx, hdt_url, self._app_config)
+            if not skip_hdt:
+                install_hdt(self._ctx, http, hdt_url, self._app_config)
 
         self._apply_configuration(skip_kde=skip_kde, reload_desktop=reload_desktop)
         if self.config.dry_run:
@@ -245,7 +230,9 @@ class HearthstoneService:
             )
 
         confirm_hdt_update(config)
-        install_hdt(self._ctx, hdt_url, self._app_config)
+        with HttpClient() as http:
+            install_hdt(self._ctx, http, hdt_url, self._app_config)
+
         write_launcher(self._ctx, self._app_config.hdt)
         self._announce_backups()
         if config.dry_run:
@@ -257,7 +244,7 @@ class HearthstoneService:
     def launch(self, app: LaunchApp) -> None:
         config = self.config
         arguments = self._launch_arguments(app)
-        session = find_wine_session(config)
+        session = WineSession.discover(config.prefix)
         if session is None:
             self._sync_changed_configuration()
             env = proton_environment(config, self._app_config)
@@ -269,34 +256,16 @@ class HearthstoneService:
             command = [*umu_command(), *arguments]
         else:
             self._warn_if_configuration_stale()
-            nsenter = shutil.which("nsenter")
-            if nsenter is None:
-                raise HearthstoneError(
-                    "nsenter is required to join the running Hearthstone Wine sandbox"
-                )
-
-            pid, env = session
             if app in {"all", "hearthstone"}:
                 arguments = ["cmd.exe", "/c", windows_path(config.launcher), *arguments[1:]]
 
-            command = [
-                nsenter,
-                "--target",
-                str(pid),
-                "--user",
-                "--mount",
-                "--preserve-credentials",
-                str(session_wine_binary(config, pid, env)),
-                *arguments,
-            ]
+            command = session.join_command(config.proton_dir, arguments)
+            env = session.env
 
         if app == "hdt":
             env = {**env, **hdt_clr_environment(self._app_config.hdt)}
 
-        log_dir = config.log_dir
-        log_dir.mkdir(parents=True, exist_ok=True)
-        log_path = log_dir / f"{app}.log"
-        rotate_log(log_path)
+        log_path = LogStore(config.log_dir).prepare_launch_log(app)
         with log_path.open("w", encoding="utf-8") as output:
             try:
                 subprocess.Popen(

@@ -439,7 +439,7 @@ def test_watch_prints_only_new_lines_across_append_truncate_and_rotation(
 
         step()
 
-    logs.view_logs(prefix / "logs", options, out, sleep=sleep)
+    logs.LogStore(prefix / "logs").view(options, out, sleep=sleep)
 
     assert out.getvalue().splitlines() == [
         "hdt: appended",
@@ -456,7 +456,7 @@ def test_watch_with_history_prints_it_first_and_ctrl_c_returns_cleanly(prefix: P
     def sleep(_: float) -> None:
         raise KeyboardInterrupt
 
-    logs.view_logs(prefix / "logs", options, out, sleep=sleep)
+    logs.LogStore(prefix / "logs").view(options, out, sleep=sleep)
 
     assert out.getvalue() == "hdt: two\n"
 
@@ -465,7 +465,7 @@ def test_view_ignores_nul_hole_left_by_cleared_log(prefix: Path) -> None:
     write_log(prefix, "hdt.log", "\x00\x00\x00fresh\n")
     out = io.StringIO()
 
-    logs.view_logs(prefix / "logs", logs.parse_view_options(component="hdt"), out)
+    logs.LogStore(prefix / "logs").view(logs.parse_view_options(component="hdt"), out)
 
     assert out.getvalue() == "hdt: fresh\n"
 

@@ -9,10 +9,8 @@ from pathlib import Path
 
 from hearthstone.errors import HearthstoneError
 from hearthstone.io import (
+    HttpClient,
     OperationContext,
-    create_http_client,
-    download,
-    fetch_github_release,
     load_json_object,
     safe_extract_tar,
     sha512,
@@ -66,7 +64,7 @@ Verbose=True
 """
 
 
-def install_proton(ctx: OperationContext) -> Path:
+def install_proton(ctx: OperationContext, http: HttpClient) -> Path:
     """Install the configured GE-Proton release and return its directory."""
     config = ctx.config
     if (config.proton_dir / "proton").is_file():
@@ -77,11 +75,8 @@ def install_proton(ctx: OperationContext) -> Path:
         ctx.announce(f"would install and verify {config.proton_version}")
         return config.proton_dir
 
-    with (
-        create_http_client(timeout=180.0) as client,
-        tempfile.TemporaryDirectory(prefix="hearthstone-linux-proton-") as temp_name,
-    ):
-        release = fetch_github_release(PROTON_REPOSITORY, config.proton_version, client=client)
+    with tempfile.TemporaryDirectory(prefix="hearthstone-linux-proton-") as temp_name:
+        release = http.fetch_github_release(PROTON_REPOSITORY, config.proton_version)
         archive_names = {
             f"{config.proton_version}.tar.gz",
             f"{config.proton_version}-{os.uname().machine}.tar.gz",
@@ -99,8 +94,8 @@ def install_proton(ctx: OperationContext) -> Path:
         archive = temp / Path(archive_url).name
         checksum = temp / Path(checksum_url).name
         ctx.announce(f"download {archive_url}")
-        download(archive_url, archive, client=client)
-        download(checksum_url, checksum, client=client)
+        http.download(archive_url, archive)
+        http.download(checksum_url, checksum)
         expected = checksum.read_text(encoding="utf-8").split()[0].lower()
         actual = sha512(archive)
         if actual != expected:
@@ -116,7 +111,9 @@ def install_proton(ctx: OperationContext) -> Path:
     return proton_dir
 
 
-def install_battle_net(ctx: OperationContext, url: str, app_config: HearthstoneConfig) -> None:
+def install_battle_net(
+    ctx: OperationContext, http: HttpClient, url: str, app_config: HearthstoneConfig
+) -> None:
     if ctx.config.battle_net_exe.is_file():
         ctx.announce("Battle.net already installed")
         return
@@ -127,7 +124,7 @@ def install_battle_net(ctx: OperationContext, url: str, app_config: HearthstoneC
 
     with tempfile.TemporaryDirectory(prefix="hearthstone-linux-bnet-") as temp_name:
         installer = Path(temp_name) / "Battle.net-Setup.exe"
-        download(url, installer)
+        http.download(url, installer)
         ctx.run(
             [*umu_command(), str(installer)],
             env=proton_environment(ctx.config, app_config),
@@ -177,6 +174,7 @@ def update_hdt_config(
 
 def install_hdt(
     ctx: OperationContext,
+    http: HttpClient,
     asset_url: str | None,
     app_config: HearthstoneConfig,
 ) -> None:
@@ -187,15 +185,10 @@ def install_hdt(
 
     profile = ctx.config.hdt_profile_dir
     had_updater = (ctx.config.hdt_install_dir / "Update.exe").is_file()
-    with (
-        create_http_client(timeout=180.0) as client,
-        tempfile.TemporaryDirectory(prefix="hearthstone-linux-hdt-") as temp_name,
-    ):
+    with tempfile.TemporaryDirectory(prefix="hearthstone-linux-hdt-") as temp_name:
         if asset_url is None:
-            release = fetch_github_release(
-                HDT_REPOSITORY,
-                None if version == "latest" else version,
-                client=client,
+            release = http.fetch_github_release(
+                HDT_REPOSITORY, None if version == "latest" else version
             )
             asset_url = release.require_asset_url(
                 lambda name: name == "HDT-Installer.exe",
@@ -205,7 +198,7 @@ def install_hdt(
         ctx.backup(profile)
         ctx.backup(ctx.config.hdt_install_dir)
         installer = Path(temp_name) / "HDT-Installer.exe"
-        download(asset_url, installer, client=client)
+        http.download(asset_url, installer)
         ctx.run(
             [*umu_command(), str(installer), "--silent"],
             env=proton_environment(ctx.config, app_config),

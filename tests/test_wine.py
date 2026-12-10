@@ -21,12 +21,11 @@ def test_wine_session_selects_matching_prefix_and_preserves_env(
             f"WINEPREFIX={prefix}\0LD_LIBRARY_PATH=/runtime/lib\0VALUE=a=b\0".encode()
         )
 
-    session = wine.find_wine_session(install_config, proc)
+    session = wine.WineSession.discover(install_config.prefix, proc)
     assert session is not None
-    pid, env = session
-    assert pid == 200
-    assert env["LD_LIBRARY_PATH"] == "/runtime/lib"
-    assert env["VALUE"] == "a=b"
+    assert session.pid == 200
+    assert session.env["LD_LIBRARY_PATH"] == "/runtime/lib"
+    assert session.env["VALUE"] == "a=b"
 
 
 def test_proton_environment_applies_custom_dll_overrides_and_env(

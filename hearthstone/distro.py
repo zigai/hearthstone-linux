@@ -11,15 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-import httpx2
-
 from hearthstone.errors import HearthstoneError
-from hearthstone.io import (
-    OperationContext,
-    borrow_http_client,
-    download,
-    fetch_github_release,
-)
+from hearthstone.io import HttpClient, OperationContext
 from hearthstone.settings import UMU_REPOSITORY, KdeMode
 
 type DistroFamily = Literal["arch", "debian", "fedora", "opensuse"]
@@ -155,9 +148,9 @@ def find_umu_run() -> Path | None:
 
 def install_umu_zipapp(
     ctx: OperationContext,
+    http: HttpClient,
     *,
     destination: Path | None = None,
-    client: httpx2.Client | None = None,
 ) -> Path:
     existing = find_umu_run()
     if existing is not None:
@@ -169,18 +162,15 @@ def install_umu_zipapp(
         ctx.announce(f"would install official umu-launcher zipapp to {target}")
         return target
 
-    with (
-        borrow_http_client(client, timeout=180.0) as active,
-        tempfile.TemporaryDirectory(prefix="hearthstone-linux-umu-") as temp_name,
-    ):
-        release = fetch_github_release(UMU_REPOSITORY, None, client=active)
+    with tempfile.TemporaryDirectory(prefix="hearthstone-linux-umu-") as temp_name:
+        release = http.fetch_github_release(UMU_REPOSITORY)
         asset_url = release.require_asset_url(
             lambda name: name.endswith("-zipapp.tar"),
             "a umu-launcher zipapp archive (*-zipapp.tar)",
         )
         archive = Path(temp_name) / Path(asset_url).name
         ctx.announce(f"download {asset_url}")
-        download(asset_url, archive, client=active)
+        http.download(asset_url, archive)
         with tarfile.open(archive, "r:*") as bundle:
             member = next(
                 (m for m in bundle.getmembers() if m.isfile() and Path(m.name).name == "umu-run"),
@@ -206,6 +196,7 @@ def install_umu_zipapp(
 
 def install_system_packages(
     ctx: OperationContext,
+    http: HttpClient,
     *,
     os_release_path: Path = Path("/etc/os-release"),
 ) -> None:
@@ -220,7 +211,7 @@ def install_system_packages(
             )
 
         ctx.announce("required system tools already installed")
-        install_umu_zipapp(ctx)
+        install_umu_zipapp(ctx, http)
         return
 
     missing = [package for package in spec.packages if not spec.is_package_installed(package)]
@@ -234,7 +225,7 @@ def install_system_packages(
         ctx.announce(f"{spec.family} prerequisites already installed")
 
     if not spec.includes_umu:
-        install_umu_zipapp(ctx)
+        install_umu_zipapp(ctx, http)
 
 
 def is_kde_desktop(env: Mapping[str, str] | None = None) -> bool:

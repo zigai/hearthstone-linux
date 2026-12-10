@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 from hearthstone.distro import find_umu_run
@@ -244,49 +245,71 @@ def systemd_display_environment() -> dict[str, str]:
     }
 
 
-def find_wine_session(
-    config: InstallConfig,
-    proc_root: Path = Path("/proc"),
-) -> tuple[int, dict[str, str]] | None:
-    target_prefix = config.prefix.resolve()
-    for process in proc_root.iterdir():
-        if not process.name.isdigit():
-            continue
+@dataclass(frozen=True)
+class WineSession:
+    """A running wineserver sandbox for one prefix, joinable through nsenter."""
+
+    pid: int
+    env: dict[str, str]
+
+    @classmethod
+    def discover(cls, prefix: Path, proc_root: Path = Path("/proc")) -> WineSession | None:
+        target_prefix = prefix.resolve()
+        for process in proc_root.iterdir():
+            if not process.name.isdigit():
+                continue
+
+            try:
+                if process.stat().st_uid != os.getuid():
+                    continue
+
+                if (process / "comm").read_text(encoding="utf-8").strip() != "wineserver":
+                    continue
+
+                env = dict(
+                    entry.decode(errors="surrogateescape").split("=", 1)
+                    for entry in (process / "environ").read_bytes().split(b"\0")
+                    if b"=" in entry
+                )
+                session_prefix = env.get("WINEPREFIX")
+                if session_prefix and Path(session_prefix).resolve() == target_prefix:
+                    return cls(int(process.name), env)
+            except OSError:
+                continue
+
+        return None
+
+    def join_command(self, fallback_proton_dir: Path, arguments: list[str]) -> list[str]:
+        nsenter = shutil.which("nsenter")
+        if nsenter is None:
+            raise HearthstoneError(
+                "nsenter is required to join the running Hearthstone Wine sandbox"
+            )
+
+        return [
+            nsenter,
+            "--target",
+            str(self.pid),
+            "--user",
+            "--mount",
+            "--preserve-credentials",
+            str(self.wine_binary(fallback_proton_dir)),
+            *arguments,
+        ]
+
+    def wine_binary(self, fallback_proton_dir: Path) -> Path:
+        proton_path = self.env.get("PROTONPATH")
+        if proton_path:
+            candidate = Path(proton_path) / "files/bin/wine"
+            if candidate.is_file():
+                return candidate
 
         try:
-            if process.stat().st_uid != os.getuid():
-                continue
-
-            if (process / "comm").read_text(encoding="utf-8").strip() != "wineserver":
-                continue
-
-            env = dict(
-                entry.decode(errors="surrogateescape").split("=", 1)
-                for entry in (process / "environ").read_bytes().split(b"\0")
-                if b"=" in entry
-            )
-            prefix = env.get("WINEPREFIX")
-            if prefix and Path(prefix).resolve() == target_prefix:
-                return int(process.name), env
+            server_exe = Path(f"/proc/{self.pid}/exe").readlink()
+            candidate = server_exe.with_name("wine")
+            if candidate.is_file():
+                return candidate
         except OSError:
-            continue
+            pass
 
-    return None
-
-
-def session_wine_binary(config: InstallConfig, pid: int, env: dict[str, str]) -> Path:
-    proton_path = env.get("PROTONPATH")
-    if proton_path:
-        candidate = Path(proton_path) / "files/bin/wine"
-        if candidate.is_file():
-            return candidate
-
-    try:
-        server_exe = Path(f"/proc/{pid}/exe").readlink()
-        candidate = server_exe.with_name("wine")
-        if candidate.is_file():
-            return candidate
-    except OSError:
-        pass
-
-    return config.proton_dir / "files/bin/wine"
+        return fallback_proton_dir / "files/bin/wine"

@@ -18,7 +18,7 @@ from interfacy import UsageError
 
 from hearthstone.errors import HearthstoneError
 from hearthstone.logview import LogRenderer, color_enabled, output_width
-from hearthstone.service import LaunchApp, previous_log_path
+from hearthstone.settings import LaunchApp
 
 type LogLevel = Literal["trace", "debug", "info", "warn", "error", "fatal"]
 
@@ -340,61 +340,94 @@ def parse_record(component: LaunchApp, line: str) -> LogRecord:
     return LogRecord(component, line, message, record_time, level)
 
 
-def view_logs(
-    log_dir: Path,
-    options: LogViewOptions,
-    out: TextIO,
-    *,
-    sleep: Callable[[float], None] = time.sleep,
-) -> None:
-    """Print retained launch logs oldest-first, then follow active logs when watching."""
-    renderer = LogRenderer(
-        color=color_enabled(out),
-        width=0 if options.no_wrap else output_width(out),
-        relative=options.relative,
-        utc=options.utc,
-    )
-    tails = {
-        component: TailedLog(component, log_dir / f"{component}.log")
-        for component in options.selection.components
-    }
-    try:
-        history: Iterable[LogRecord] = []
-        if options.show_all or options.lines > 0:
-            history = (
-                record
-                for record in _read_history(tails.values(), follow=options.watch)
-                if options.selection.matches(record)
-            )
-            if not options.show_all:
-                history = deque(history, maxlen=options.lines)
-                renderer.short_time = (
-                    options.bounded and not options.relative and _all_today(history, renderer)
+@dataclass(frozen=True)
+class LogStore:
+    """Per-component launch logs in one directory, each with a single rotated backup."""
+
+    log_dir: Path
+
+    def active_path(self, component: LaunchApp) -> Path:
+        return self.log_dir / f"{component}.log"
+
+    def clear(self, components: tuple[LaunchApp, ...]) -> None:
+        """Truncate active launch logs and remove rotated backups without creating anything."""
+        for component in components:
+            _remove_regular_file(self.previous_path(component))
+            _truncate_regular_file(self.active_path(component))
+
+    def paths(self) -> dict[LaunchApp, Path]:
+        return {component: self.active_path(component) for component in LOG_COMPONENTS}
+
+    def prepare_launch_log(self, component: LaunchApp) -> Path:
+        """Rotate a non-empty active log to its backup and return the active path."""
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        active = self.active_path(component)
+        if active.is_file() and active.stat().st_size > 0:
+            try:
+                active.replace(self.previous_path(component))
+            except OSError:
+                pass
+
+        return active
+
+    def previous_path(self, component: LaunchApp) -> Path:
+        return self.log_dir / f"{component}.prev.log"
+
+    def view(
+        self,
+        options: LogViewOptions,
+        out: TextIO,
+        *,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        """Print retained launch logs oldest-first, then follow active logs when watching."""
+        renderer = LogRenderer(
+            color=color_enabled(out),
+            width=0 if options.no_wrap else output_width(out),
+            relative=options.relative,
+            utc=options.utc,
+        )
+        tails = {
+            component: TailedLog(component, self.active_path(component))
+            for component in options.selection.components
+        }
+        try:
+            history: Iterable[LogRecord] = []
+            if options.show_all or options.lines > 0:
+                history = (
+                    record
+                    for record in _read_history(self, tails.values(), follow=options.watch)
+                    if options.selection.matches(record)
                 )
-        elif options.watch:
+                if not options.show_all:
+                    history = deque(history, maxlen=options.lines)
+                    renderer.short_time = (
+                        options.bounded and not options.relative and _all_today(history, renderer)
+                    )
+            elif options.watch:
+                for tail in tails.values():
+                    tail.open_at_end()
+
+            _write_records(out, history, renderer, options)
+            if options.watch:
+                out.flush()
+                _follow(out, tails.values(), renderer, options, sleep)
+        finally:
             for tail in tails.values():
-                tail.open_at_end()
-
-        _write_records(out, history, renderer, options)
-        if options.watch:
-            out.flush()
-            _follow(out, tails.values(), renderer, options, sleep)
-    finally:
-        for tail in tails.values():
-            tail.close()
+                tail.close()
 
 
-def print_log_paths(log_dir: Path, out: TextIO, *, json_output: bool, pretty: bool) -> None:
-    files = {component: log_dir / f"{component}.log" for component in LOG_COMPONENTS}
+def print_log_paths(store: LogStore, out: TextIO, *, json_output: bool, pretty: bool) -> None:
+    files = store.paths()
     if json_output:
         payload = {
-            "directory": str(log_dir),
+            "directory": str(store.log_dir),
             "files": {component: str(path) for component, path in files.items()},
         }
         out.write(_dump_json(payload, pretty=pretty) + "\n")
         return
 
-    out.write(f"{log_dir}\n")
+    out.write(f"{store.log_dir}\n")
     out.writelines(f"{path}\n" for path in files.values())
 
 
@@ -423,16 +456,8 @@ def confirm_clear(
     return False
 
 
-def clear_logs(log_dir: Path, components: tuple[LaunchApp, ...]) -> None:
-    """Truncate active launch logs and remove rotated backups without creating anything."""
-    for component in components:
-        active = log_dir / f"{component}.log"
-        _remove_regular_file(previous_log_path(active))
-        _truncate_regular_file(active)
-
-
 def report_cleared(
-    log_dir: Path,
+    store: LogStore,
     components: tuple[LaunchApp, ...],
     out: TextIO,
     *,
@@ -440,7 +465,11 @@ def report_cleared(
     pretty: bool,
 ) -> None:
     if json_output:
-        payload = {"cleared": True, "directory": str(log_dir), "components": list(components)}
+        payload = {
+            "cleared": True,
+            "directory": str(store.log_dir),
+            "components": list(components),
+        }
         out.write(_dump_json(payload, pretty=pretty) + "\n")
     elif components == LOG_COMPONENTS:
         out.write("Cleared launch logs\n")
@@ -535,10 +564,12 @@ class TailedLog:
         return self._handle
 
 
-def _read_history(tails: Iterable[TailedLog], *, follow: bool) -> Iterator[LogRecord]:
+def _read_history(
+    store: LogStore, tails: Iterable[TailedLog], *, follow: bool
+) -> Iterator[LogRecord]:
     sources: list[tuple[int, int, LaunchApp, Path, TailedLog | None]] = []
     for tail in tails:
-        for path, owner in ((previous_log_path(tail.path), None), (tail.path, tail)):
+        for path, owner in ((store.previous_path(tail.component), None), (tail.path, tail)):
             try:
                 modified = path.stat().st_mtime_ns
             except FileNotFoundError:

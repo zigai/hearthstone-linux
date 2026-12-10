@@ -8,11 +8,7 @@ from pathlib import Path
 
 from platformdirs import user_config_path, user_data_path
 
-from hearthstone.io import (
-    OperationContext,
-    read_ini_section,
-    update_ini_section,
-)
+from hearthstone.io import IniFile, OperationContext
 from hearthstone.overlay_helper import OVERLAY_DBUS_SERVICE
 from hearthstone.settings import HearthstoneConfig
 
@@ -162,27 +158,26 @@ def configure_kde(
         ),
     )
     ctx.write_text(dbus_service_path(), render_dbus_service(cli_executable()))
-    kwinrc = config_root / "kwinrc"
-    update_ini_section(ctx, kwinrc, "Plugins", {f"{KWIN_SCRIPT_ID}Enabled": "true"})
+    kwinrc = IniFile.load(config_root / "kwinrc")
+    kwinrc.update_section("Plugins", {f"{KWIN_SCRIPT_ID}Enabled": "true"})
+    kwinrc.save(ctx)
 
-    rules_path = config_root / "kwinrulesrc"
+    rules = IniFile.load(config_root / "kwinrulesrc")
     rule_names = [
         "hearthstone-launcher-console-hidden",
         "hearthstone-battlenet",
         "hearthstone-game",
         "hearthstone-tracker",
     ]
-    existing_general = read_ini_section(rules_path, "General")
+    existing_general = rules.section("General")
     raw_order = existing_general.get("Order") or existing_general.get("rules", "")
     names = [name for name in raw_order.split(",") if name]
     for name in rule_names:
         if name not in names:
             names.append(name)
 
-    update_ini_section(ctx, rules_path, "General", {"Order": ",".join(names)})
-    update_ini_section(
-        ctx,
-        rules_path,
+    rules.update_section("General", {"Order": ",".join(names)})
+    rules.update_section(
         rule_names[0],
         {
             "Description": "Hide the combined Hearthstone launcher console from taskbar and Alt-Tab",
@@ -203,7 +198,7 @@ def configure_kde(
         ("hearthstone-game", "^Hearthstone$", "hearthstone"),
         ("hearthstone-tracker", "^Hearthstone Deck Tracker.*$", "hearthstone-deck-tracker"),
     ):
-        existing_rule = read_ini_section(rules_path, rule)
+        existing_rule = rules.section(rule)
         rule_values = {
             "wmclass": r"steam_app_.*|hearthstone.*|battle\\.net.*",
             "wmclassmatch": "3",
@@ -216,7 +211,9 @@ def configure_kde(
         if "Description" not in existing_rule:
             rule_values["Description"] = f"Hearthstone stack: {desktop} taskbar identity"
 
-        update_ini_section(ctx, rules_path, rule, rule_values)
+        rules.update_section(rule, rule_values)
+
+    rules.save(ctx)
 
     if shutil.which("qdbus6"):
         ctx.run(

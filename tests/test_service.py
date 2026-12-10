@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 
 from hearthstone import service, settings, wine
-from hearthstone.service import HearthstoneService, LaunchApp
+from hearthstone.service import HearthstoneService
+from hearthstone.settings import LaunchApp
 
 
 @pytest.mark.parametrize("app", ["hdt", "hearthstone"])
@@ -20,8 +21,10 @@ def test_launch_joins_existing_wine_sandbox_with_matching_proton_binary(
     other_wine.parent.mkdir(parents=True)
     other_wine.write_bytes(b"wine")
     env = {"WINEPREFIX": str(install_config.prefix), "PROTONPATH": str(other_proton)}
-    monkeypatch.setattr(service, "find_wine_session", lambda _: (123, env))
-    monkeypatch.setattr(service.shutil, "which", lambda _: "/usr/bin/nsenter")
+    monkeypatch.setattr(
+        wine.WineSession, "discover", staticmethod(lambda _prefix: wine.WineSession(123, env))
+    )
+    monkeypatch.setattr(wine.shutil, "which", lambda _: "/usr/bin/nsenter")
     calls: list[tuple[list[str], dict[str, object]]] = []
     monkeypatch.setattr(
         service.subprocess, "Popen", lambda command, **kwargs: calls.append((command, kwargs))
@@ -67,7 +70,7 @@ def test_launch_joins_existing_wine_sandbox_with_matching_proton_binary(
 def test_launch_bootstraps_umu_when_no_wine_session_exists(
     install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(service, "find_wine_session", lambda _: None)
+    monkeypatch.setattr(wine.WineSession, "discover", staticmethod(lambda _prefix: None))
     monkeypatch.setattr(service, "umu_command", lambda: ["umu-run"])
     monkeypatch.delenv("DISPLAY", raising=False)
     monkeypatch.setattr(service, "systemd_display_environment", lambda: {"DISPLAY": ":1"})
@@ -93,7 +96,7 @@ def _stub_launch_sync_hooks(
     install_config.config_path.parent.mkdir(parents=True, exist_ok=True)
     install_config.config_path.write_text("[runtime]\n", encoding="utf-8")
 
-    monkeypatch.setattr(service, "find_wine_session", lambda _: None)
+    monkeypatch.setattr(wine.WineSession, "discover", staticmethod(lambda _prefix: None))
     monkeypatch.setattr(service, "umu_command", lambda: ["umu-run"])
     monkeypatch.setattr(service, "systemd_display_environment", lambda: {"DISPLAY": ":1"})
     monkeypatch.setattr(service.subprocess, "Popen", lambda *_, **__: None)
@@ -156,8 +159,10 @@ def test_launch_skips_auto_apply_when_wine_session_running(
     other_wine.parent.mkdir(parents=True)
     other_wine.write_bytes(b"wine")
     env = {"WINEPREFIX": str(install_config.prefix), "PROTONPATH": str(tmp_path / "proton")}
-    monkeypatch.setattr(service, "find_wine_session", lambda _: (123, env))
-    monkeypatch.setattr(service.shutil, "which", lambda _: "/usr/bin/nsenter")
+    monkeypatch.setattr(
+        wine.WineSession, "discover", staticmethod(lambda _prefix: wine.WineSession(123, env))
+    )
+    monkeypatch.setattr(wine.shutil, "which", lambda _: "/usr/bin/nsenter")
 
     HearthstoneService(install_config, settings.HearthstoneConfig()).launch("hearthstone")
     assert applied == []

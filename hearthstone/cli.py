@@ -7,11 +7,12 @@ from typing import Literal
 from interfacy import ExecutableFlag, Interfacy, Param, params
 
 from hearthstone import logs, overlay_helper
-from hearthstone.service import HearthstoneService, LaunchApp
+from hearthstone.service import HearthstoneService
 from hearthstone.settings import (
     APP_VERSION,
     BATTLE_NET_INSTALLER_URL,
     DEFAULT_CONFIG_PATH,
+    LaunchApp,
     load_config,
     merge_runtime_overrides,
     resolve_install_config,
@@ -253,9 +254,9 @@ class HearthstoneCLI:
                 pretty=pretty,
             )
             logs.reject_flags("logs", {"--yes": yes})
-            log_dir = self._build_service().config.log_dir
+            store = logs.LogStore(self._build_service().config.log_dir)
             try:
-                logs.view_logs(log_dir, options, sys.stdout)
+                store.view(options, sys.stdout)
             except BrokenPipeError:
                 logs.discard_stdout()
             return
@@ -278,13 +279,13 @@ class HearthstoneCLI:
         }
         if action == "path":
             logs.reject_flags("logs path", {**shared, "--component": bool(component), "--yes": yes})
-            log_dir = self._build_service().config.log_dir
-            logs.print_log_paths(log_dir, sys.stdout, json_output=json_output, pretty=pretty)
+            store = logs.LogStore(self._build_service().config.log_dir)
+            logs.print_log_paths(store, sys.stdout, json_output=json_output, pretty=pretty)
             return
 
         logs.reject_flags("logs clear", shared)
         selected = logs.parse_components(components) or logs.LOG_COMPONENTS
-        log_dir = self._build_service().config.log_dir
+        store = logs.LogStore(self._build_service().config.log_dir)
         if not logs.confirm_clear(
             selected,
             yes=yes,
@@ -294,8 +295,8 @@ class HearthstoneCLI:
         ):
             return
 
-        logs.clear_logs(log_dir, selected)
-        logs.report_cleared(log_dir, selected, sys.stdout, json_output=json_output, pretty=pretty)
+        store.clear(selected)
+        logs.report_cleared(store, selected, sys.stdout, json_output=json_output, pretty=pretty)
 
     def overlay_helper(self, *, idle_timeout: float = 30.0) -> None:
         """Run the D-Bus X11 input-shape helper for unmanaged HDT overlays.
