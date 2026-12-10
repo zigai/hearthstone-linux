@@ -82,3 +82,143 @@ def test_launch_bootstraps_umu_when_no_wine_session_exists(
     env = kwargs["env"]
     assert isinstance(env, dict)
     assert env["DISPLAY"] == ":1"
+
+
+def _stub_launch_sync_hooks(
+    install_config: settings.InstallConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[str]:
+    applied: list[str] = []
+    install_config.drive_c.mkdir(parents=True, exist_ok=True)
+    install_config.config_path.parent.mkdir(parents=True, exist_ok=True)
+    install_config.config_path.write_text("[runtime]\n", encoding="utf-8")
+
+    monkeypatch.setattr(service, "find_wine_session", lambda _: None)
+    monkeypatch.setattr(service, "umu_command", lambda: ["umu-run"])
+    monkeypatch.setattr(service, "systemd_display_environment", lambda: {"DISPLAY": ":1"})
+    monkeypatch.setattr(service.subprocess, "Popen", lambda *_, **__: None)
+    monkeypatch.setattr(
+        service,
+        "configure_hearthstone_options",
+        lambda _ctx, cfg: (applied.append("game_options"), cfg)[1],
+    )
+    monkeypatch.setattr(
+        service,
+        "configure_hdt_and_logs",
+        lambda _ctx, _hdt: applied.append("hdt"),
+    )
+    monkeypatch.setattr(
+        service,
+        "write_launcher",
+        lambda _ctx, _hdt: applied.append("launcher"),
+    )
+    monkeypatch.setattr(
+        service,
+        "configure_scaling",
+        lambda _ctx, _cfg: applied.append("scaling"),
+    )
+    monkeypatch.setattr(service, "should_manage_kde", lambda _mode, *, skip_kde: not skip_kde)
+    monkeypatch.setattr(
+        service,
+        "configure_kde",
+        lambda _ctx, _cfg, *, reload_desktop: applied.append("kde"),
+    )
+    return applied
+
+
+def test_launch_auto_applies_only_changed_section(
+    install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    applied = _stub_launch_sync_hooks(install_config, monkeypatch)
+    initial = settings.HearthstoneConfig()
+    service.save_config_state(
+        service.OperationContext(install_config),
+        service.config_section_hashes(install_config, initial),
+    )
+
+    updated = settings.HearthstoneConfig(hdt=settings.HdtSettings(max_worker_threads=16))
+    HearthstoneService(install_config, updated).launch("hearthstone")
+    assert applied == ["hdt", "launcher"]
+
+    applied.clear()
+    HearthstoneService(install_config, updated).launch("hearthstone")
+    assert applied == []
+
+
+def test_launch_skips_auto_apply_when_wine_session_running(
+    tmp_path: Path,
+    install_config: settings.InstallConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    applied = _stub_launch_sync_hooks(install_config, monkeypatch)
+    other_wine = tmp_path / "proton/files/bin/wine"
+    other_wine.parent.mkdir(parents=True)
+    other_wine.write_bytes(b"wine")
+    env = {"WINEPREFIX": str(install_config.prefix), "PROTONPATH": str(tmp_path / "proton")}
+    monkeypatch.setattr(service, "find_wine_session", lambda _: (123, env))
+    monkeypatch.setattr(service.shutil, "which", lambda _: "/usr/bin/nsenter")
+
+    HearthstoneService(install_config, settings.HearthstoneConfig()).launch("hearthstone")
+    assert applied == []
+    assert "close running apps and relaunch to apply settings" in capsys.readouterr().out
+
+
+def test_launch_records_only_succeeded_sections_on_partial_failure(
+    install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    applied = _stub_launch_sync_hooks(install_config, monkeypatch)
+    initial = settings.HearthstoneConfig()
+    service.save_config_state(
+        service.OperationContext(install_config),
+        service.config_section_hashes(install_config, initial),
+    )
+
+    def fail_scaling(_ctx: service.OperationContext, _cfg: settings.HearthstoneConfig) -> None:
+        raise RuntimeError("reg.exe failed")
+
+    monkeypatch.setattr(service, "configure_scaling", fail_scaling)
+    changed = settings.HearthstoneConfig(
+        desktop=settings.DesktopSettings(dark_wine_colors=True),
+        hdt=settings.HdtSettings(overlay_card_animations=True),
+    )
+
+    with pytest.raises(RuntimeError, match="reg.exe failed"):
+        HearthstoneService(install_config, changed).launch("hearthstone")
+
+    saved = service.load_config_state(install_config.config_state_path)
+    desired = service.config_section_hashes(install_config, changed)
+    assert applied == ["hdt"]
+    assert saved["hdt"] == desired["hdt"]
+    assert saved["scaling"] != desired["scaling"]
+
+
+def test_launch_recovers_from_corrupt_state_file(
+    install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    applied = _stub_launch_sync_hooks(install_config, monkeypatch)
+    install_config.config_state_path.write_text("{not valid json", encoding="utf-8")
+
+    cfg = settings.HearthstoneConfig()
+    HearthstoneService(install_config, cfg).launch("hearthstone")
+    assert applied == ["game_options", "hdt", "launcher", "scaling", "kde"]
+    assert service.load_config_state(install_config.config_state_path) == (
+        service.config_section_hashes(install_config, cfg)
+    )
+
+
+def test_configure_writes_config_state_hashes(
+    install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    applied = _stub_launch_sync_hooks(install_config, monkeypatch)
+    monkeypatch.setattr(service, "find_running_windows_programs", list)
+    monkeypatch.setattr(service, "configure_battlenet_game_arguments", lambda _ctx: None)
+    monkeypatch.setattr(service, "configure_desktop", lambda _ctx: None)
+
+    cfg = settings.HearthstoneConfig()
+    HearthstoneService(install_config, cfg).configure(skip_kde=False)
+    assert applied == ["game_options", "hdt", "launcher", "scaling", "kde"]
+
+    applied.clear()
+    HearthstoneService(install_config, cfg).launch("hearthstone")
+    assert applied == []

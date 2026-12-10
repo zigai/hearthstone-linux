@@ -367,12 +367,8 @@ class HearthstoneConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    def to_toml(self, *, schema_ref: str = "./config.schema.json") -> str:
+    def to_toml(self) -> str:
         document = tomlkit.document()
-        if schema_ref:
-            document.add(tomlkit.comment(f":schema {schema_ref}"))
-            document.add(tomlkit.nl())
-
         dumped = self.model_dump(mode="python", exclude_none=True)
         for section_name in ("runtime", "game", "desktop", "hdt"):
             section_data = dumped.get(section_name, {})
@@ -470,6 +466,10 @@ class InstallConfig:
         return self.user_dir / "AppData/Local/Blizzard/Hearthstone"
 
     @property
+    def config_state_path(self) -> Path:
+        return self.prefix / ".hearthstone-config-state.json"
+
+    @property
     def hearthstone_dir(self) -> Path:
         return self.drive_c / "Program Files (x86)/Hearthstone"
 
@@ -535,12 +535,3 @@ def load_config(config_path: Path) -> HearthstoneConfig:
         detail = describe_validation_error(e)
 
     raise HearthstoneError(f"invalid Hearthstone config in {config_path}: {detail}")
-
-
-def export_config_schema() -> dict[str, object]:
-    schema = HearthstoneConfig.model_json_schema()
-    schema["title"] = "Hearthstone Linux Config"
-    schema["description"] = (
-        "Declarative TOML configuration for Hearthstone, Wine/Proton runtime, desktop integration, and HDT."
-    )
-    return schema

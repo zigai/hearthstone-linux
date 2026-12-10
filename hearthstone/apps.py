@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 import re
 import shlex
@@ -24,7 +23,6 @@ from hearthstone.settings import (
     GameSettings,
     HdtSettings,
     HearthstoneConfig,
-    export_config_schema,
     resolve_proton_dir,
 )
 from hearthstone.wine import proton_environment, umu_command
@@ -265,9 +263,6 @@ def configure_hearthstone_options(
     Returns the configuration that is now in effect.
     """
     toml_path = ctx.config.config_path
-    schema_path = toml_path.parent / "config.schema.json"
-    ctx.write_text(schema_path, json.dumps(export_config_schema(), indent=2) + "\n", backup=False)
-
     options_path = ctx.config.hearthstone_data_dir / "options.txt"
     current_text = ""
     if options_path.is_file():

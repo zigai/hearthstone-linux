@@ -100,7 +100,6 @@ dark_wine_colors = true
     assert "graphicsquality=2" in content
     assert "winposy=0" in content
     assert "graphicswidth=" not in content
-    assert (install_config.config_path.parent / "config.schema.json").is_file()
 
     reparsed_path = tmp_path / "roundtrip.toml"
     reparsed_path.write_text(loaded.to_toml(), encoding="utf-8")

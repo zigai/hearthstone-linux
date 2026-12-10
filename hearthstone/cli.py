@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Literal
@@ -13,7 +12,6 @@ from hearthstone.settings import (
     APP_VERSION,
     BATTLE_NET_INSTALLER_URL,
     DEFAULT_CONFIG_PATH,
-    export_config_schema,
     load_config,
     merge_runtime_overrides,
     resolve_install_config,
@@ -171,19 +169,6 @@ class HearthstoneCLI:
         """
         if not self._build_service().verify(skip_kde=skip_kde):
             raise SystemExit(1)
-
-    def schema(self, *, output: Path | None = None) -> None:
-        """Export the declarative config JSON schema.
-
-        Args:
-            output: Write schema to this file instead of stdout.
-        """
-        rendered = json.dumps(export_config_schema(), indent=2) + "\n"
-        if output is not None:
-            output.write_text(rendered, encoding="utf-8")
-            print(f"[hearthstone] wrote schema to {output}")
-        else:
-            sys.stdout.write(rendered)
 
     @params(
         action=Param(kind="positional", metavar="[path|clear]"),

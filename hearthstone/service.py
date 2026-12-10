@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import shutil
 import subprocess
 import sys
@@ -107,6 +109,78 @@ def rotate_log(path: Path) -> None:
             pass
 
 
+def _digest(payload: object) -> str:
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def config_section_hashes(
+    config: InstallConfig, app_config: HearthstoneConfig
+) -> dict[str, str]:
+    game = app_config.game
+    desktop = app_config.desktop
+    hdt = app_config.hdt
+    return {
+        "game_options": _digest(game.model_dump(mode="json")),
+        "hdt": _digest(hdt.model_dump(mode="json")),
+        "launcher": _digest(
+            {
+                "max_worker_threads": hdt.max_worker_threads,
+                "scale": config.scale,
+            }
+        ),
+        "scaling": _digest(
+            {
+                "dark_wine_colors": desktop.dark_wine_colors,
+                "graphics_fullscreen": game.graphics_fullscreen,
+                "graphics_height": game.graphics_height,
+                "graphics_width": game.graphics_width,
+                "scale": config.scale,
+                "winposx": game.winposx,
+                "winposy": game.winposy,
+            }
+        ),
+        "kde": _digest(
+            {
+                "graphics_fullscreen": game.graphics_fullscreen,
+                "kde": desktop.kde,
+                "primary_display": desktop.primary_display,
+                "start_maximized": game.start_maximized,
+            }
+        ),
+    }
+
+
+def load_config_state(path: Path) -> dict[str, str]:
+    if not path.is_file():
+        return {}
+
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+    if not isinstance(raw, dict):
+        return {}
+
+    return {
+        key: value
+        for key, value in raw.items()
+        if isinstance(key, str) and isinstance(value, str)
+    }
+
+
+def save_config_state(ctx: OperationContext, state: dict[str, str]) -> None:
+    if ctx.config.dry_run:
+        return
+
+    ctx.write_text(
+        ctx.config.config_state_path,
+        json.dumps(state, indent=2, sort_keys=True) + "\n",
+        backup=False,
+    )
+
+
 class HearthstoneService:
     """Runs install, configure, update, launch, and verify workflows for one resolved setup."""
 
@@ -189,6 +263,7 @@ class HearthstoneService:
         arguments = self._launch_arguments(app)
         session = find_wine_session(config)
         if session is None:
+            self._sync_changed_configuration()
             env = proton_environment(config, self._app_config)
             if not env.get("DISPLAY"):
                 for key, value in systemd_display_environment().items():
@@ -197,6 +272,7 @@ class HearthstoneService:
 
             command = [*umu_command(), *arguments]
         else:
+            self._warn_if_configuration_stale()
             nsenter = shutil.which("nsenter")
             if nsenter is None:
                 raise HearthstoneError(
@@ -297,7 +373,58 @@ class HearthstoneService:
         if should_manage_kde(self._app_config.desktop.kde, skip_kde=skip_kde):
             configure_kde(self._ctx, self._app_config, reload_desktop=reload_desktop)
 
+        save_config_state(self._ctx, config_section_hashes(self.config, self._app_config))
         self._announce_backups()
+
+    def _sync_changed_configuration(self) -> None:
+        config = self.config
+        if not (config.config_path.is_file() and config.drive_c.is_dir()):
+            return
+
+        desired = config_section_hashes(config, self._app_config)
+        applied = load_config_state(config.config_state_path)
+        changed = {key for key, digest in desired.items() if applied.get(key) != digest}
+        if not changed:
+            return
+
+        updated = dict(applied)
+        try:
+            if "game_options" in changed:
+                self._app_config = configure_hearthstone_options(self._ctx, self._app_config)
+                updated["game_options"] = desired["game_options"]
+
+            if "hdt" in changed:
+                configure_hdt_and_logs(self._ctx, self._app_config.hdt)
+                updated["hdt"] = desired["hdt"]
+
+            if "launcher" in changed:
+                write_launcher(self._ctx, self._app_config.hdt)
+                updated["launcher"] = desired["launcher"]
+
+            if "scaling" in changed:
+                configure_scaling(self._ctx, self._app_config)
+                updated["scaling"] = desired["scaling"]
+
+            if "kde" in changed:
+                if should_manage_kde(self._app_config.desktop.kde, skip_kde=False):
+                    configure_kde(self._ctx, self._app_config, reload_desktop=False)
+
+                updated["kde"] = desired["kde"]
+        finally:
+            if updated != applied:
+                save_config_state(self._ctx, updated)
+
+    def _warn_if_configuration_stale(self) -> None:
+        config = self.config
+        if not (config.config_path.is_file() and config.drive_c.is_dir()):
+            return
+
+        desired = config_section_hashes(config, self._app_config)
+        applied = load_config_state(config.config_state_path)
+        if any(applied.get(key) != digest for key, digest in desired.items()):
+            self._ctx.announce(
+                "config.toml changed; close running apps and relaunch to apply settings"
+            )
 
     def _announce_backups(self) -> None:
         if self._ctx.backup_root:
