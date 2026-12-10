@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import re
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib.metadata import version as package_version
 from pathlib import Path
@@ -45,6 +45,32 @@ OPTION_TO_GRAPHICS_QUALITY: dict[str, GraphicsQuality] = {
     option: quality for quality, option in GRAPHICS_QUALITY_OPTIONS.items()
 }
 OPTION_TO_VSYNC: dict[str, bool] = {"0": False, "1": True}
+
+type OptionValue = int | bool | GraphicsQuality
+
+
+def _parse_option_int(value: str) -> int | None:
+    try:
+        return int(value)
+    except ValueError:
+        return None
+
+
+def _parse_option_position(value: str) -> int | None:
+    parsed = _parse_option_int(value)
+    return None if parsed is None else max(0, parsed)
+
+
+OPTIONS_TXT_FIELDS: dict[str, tuple[str, Callable[[str], OptionValue | None]]] = {
+    "targetframerate": ("target_frame_rate", _parse_option_int),
+    "graphicswidth": ("graphics_width", _parse_option_int),
+    "graphicsheight": ("graphics_height", _parse_option_int),
+    "graphicsquality": ("graphics_quality", OPTION_TO_GRAPHICS_QUALITY.get),
+    "vsync": ("vsync", OPTION_TO_VSYNC.get),
+    "graphicsfullscreen": ("graphics_fullscreen", lambda value: value.lower() == "true"),
+    "winposx": ("winposx", _parse_option_position),
+    "winposy": ("winposy", _parse_option_position),
+}
 
 
 class RuntimeSettings(BaseModel):
@@ -232,37 +258,19 @@ class GameSettings(BaseModel):
     def from_options_txt(cls, text: str) -> GameSettings:
         """Import recognized options.txt values, dropping any this model would reject."""
         data: dict[str, object] = {}
-        int_fields = {
-            "targetframerate": "target_frame_rate",
-            "graphicswidth": "graphics_width",
-            "graphicsheight": "graphics_height",
-        }
         for line in text.splitlines():
             if "=" not in line:
                 continue
 
             raw_key, raw_val = line.split("=", 1)
-            key = raw_key.strip().lower()
-            val = raw_val.strip()
+            entry = OPTIONS_TXT_FIELDS.get(raw_key.strip().lower())
+            if entry is None:
+                continue
 
-            if key in int_fields:
-                try:
-                    data[int_fields[key]] = int(val)
-                except ValueError:
-                    pass
-            elif key == "graphicsquality":
-                if val in OPTION_TO_GRAPHICS_QUALITY:
-                    data["graphics_quality"] = OPTION_TO_GRAPHICS_QUALITY[val]
-            elif key == "vsync":
-                if val in OPTION_TO_VSYNC:
-                    data["vsync"] = OPTION_TO_VSYNC[val]
-            elif key == "graphicsfullscreen":
-                data["graphics_fullscreen"] = val.lower() == "true"
-            elif key in ("winposx", "winposy"):
-                try:
-                    data[key] = max(0, int(val))
-                except ValueError:
-                    pass
+            field_name, parse = entry
+            value = parse(raw_val.strip())
+            if value is not None:
+                data[field_name] = value
 
         try:
             return cls.model_validate(data)

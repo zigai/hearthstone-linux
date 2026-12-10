@@ -4,8 +4,10 @@ import os
 import re
 import shlex
 import tempfile
-import xml.etree.ElementTree as ET
 from pathlib import Path
+
+from defusedxml import DefusedXmlException
+from defusedxml import ElementTree as SafeElementTree
 
 from hearthstone.errors import HearthstoneError
 from hearthstone.io import (
@@ -146,8 +148,8 @@ def update_hdt_config(
     """Set top-level HDT config.xml elements, adding missing ones, and clamp a negative tracker top."""
     try:
         text = path.read_text(encoding="utf-8")
-        ET.fromstring(text)
-    except (OSError, ET.ParseError) as e:
+        SafeElementTree.fromstring(text)
+    except (OSError, SafeElementTree.ParseError, DefusedXmlException) as e:
         raise HearthstoneError(f"cannot parse HDT configuration {path}: {e}") from e
 
     updated = text
@@ -279,23 +281,23 @@ def remove_forced_screen_arguments(arguments: str) -> str:
         return ""
 
     try:
-        tokens = shlex.split(arguments, posix=False)
+        parts = shlex.split(arguments, posix=False)
     except ValueError:
         return arguments
 
     result: list[str] = []
     index = 0
-    while index < len(tokens):
-        token = tokens[index]
-        if token in ("-screen-width", "-screen-height") and index + 1 < len(tokens):
+    while index < len(parts):
+        part = parts[index]
+        if part in ("-screen-width", "-screen-height") and index + 1 < len(parts):
             index += 2
             continue
 
-        if token == "-screen-fullscreen" and index + 1 < len(tokens) and tokens[index + 1] == "0":
+        if part == "-screen-fullscreen" and index + 1 < len(parts) and parts[index + 1] == "0":
             index += 2
             continue
 
-        result.append(token)
+        result.append(part)
         index += 1
 
     return " ".join(result)

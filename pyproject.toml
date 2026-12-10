@@ -8,6 +8,7 @@ license = "GPL-3.0-only"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
+    "defusedxml>=0.7.1",
     "httpx2>=2.17.0",
     "interfacy>=0.12.0",
     "jeepney>=0.9.0",
@@ -45,6 +46,7 @@ dev = [
     "pyrefly>=1.2.0",
     "rattle-lint>=3.4.0",
     "types-python-xlib>=0.33.0.20261122",
+    "types-defusedxml>=0.7.0.20260504",
 ]
 
 [tool.uv]

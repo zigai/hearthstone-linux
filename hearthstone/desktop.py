@@ -84,14 +84,16 @@ def configure_desktop(ctx: OperationContext) -> None:
         ),
     )
     executable_cmd = cli_executable()
+    wrestool = shutil.which("wrestool")
+    icotool = shutil.which("icotool")
     for identifier, name, app, executable, resource in entries:
         ico_path = icons / f"{identifier}.ico"
         png_path = icons / f"{identifier}.png"
         hicolor_png = hicolor / f"{identifier}.png"
 
-        if shutil.which("wrestool") and executable.exists() and not ctx.config.dry_run:
+        if wrestool and executable.exists() and not ctx.config.dry_run:
             result = subprocess.run(
-                ["wrestool", "-x", "-t14", f"--name={resource}", str(executable)],
+                [wrestool, "-x", "-t14", f"--name={resource}", str(executable)],
                 capture_output=True,
                 check=False,
             )
@@ -100,9 +102,9 @@ def configure_desktop(ctx: OperationContext) -> None:
                 ico_path.write_bytes(result.stdout)
 
         if ico_path.is_file() and not ctx.config.dry_run:
-            if shutil.which("icotool"):
+            if icotool:
                 subprocess.run(
-                    ["icotool", "-x", "--width=256", "-o", str(png_path), str(ico_path)],
+                    [icotool, "-x", "--width=256", "-o", str(png_path), str(ico_path)],
                     capture_output=True,
                     check=False,
                 )

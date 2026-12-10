@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -188,7 +189,7 @@ def test_launch_records_only_succeeded_sections_on_partial_failure(
         hdt=settings.HdtSettings(overlay_card_animations=True),
     )
 
-    with pytest.raises(RuntimeError, match="reg.exe failed"):
+    with pytest.raises(RuntimeError, match=re.escape("reg.exe failed")):
         HearthstoneService(install_config, changed).launch("hearthstone")
 
     saved = service.load_config_state(install_config.config_state_path)
