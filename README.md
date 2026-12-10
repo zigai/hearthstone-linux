@@ -1,5 +1,6 @@
 # <img src="assets/card.png" align="right" width="140" alt="Hearthstone Linux legendary Beast minion card featuring Tux"> Hearthstone Linux
 
+[![release](https://img.shields.io/badge/release-v0.1.0-blue?logo=github&labelColor=30363d)](https://github.com/zigai/hearthstone-linux/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.12+-blue?logo=python&logoColor=white&labelColor=30363d)](pyproject.toml)
 [![license](https://img.shields.io/badge/license-GPL--3.0-green?labelColor=30363d)](LICENSE)
 
