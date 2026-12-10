@@ -11,7 +11,7 @@ from typing import Literal
 
 import tomlkit
 from platformdirs import user_config_path, user_data_path
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
 
 from hearthstone.errors import HearthstoneError
 
@@ -32,7 +32,18 @@ BATTLE_NET_INSTALLER_URL = (
 )
 PROTON_VERSION_PATTERN = re.compile(r"GE-Proton[0-9A-Za-z._-]+")
 
+type GraphicsQuality = Literal["low", "medium", "high"]
 type KdeMode = Literal["auto", "enabled", "disabled"]
+
+GRAPHICS_QUALITY_OPTIONS: dict[GraphicsQuality, str] = {
+    "low": "0",
+    "medium": "1",
+    "high": "2",
+}
+OPTION_TO_GRAPHICS_QUALITY: dict[str, GraphicsQuality] = {
+    option: quality for quality, option in GRAPHICS_QUALITY_OPTIONS.items()
+}
+OPTION_TO_VSYNC: dict[str, bool] = {"0": False, "1": True}
 
 
 class RuntimeSettings(BaseModel):
@@ -112,17 +123,13 @@ class GameSettings(BaseModel):
         le=360,
         description="Optional target framerate limit (omitted leaves in-game setting untouched).",
     )
-    graphics_quality: int | None = Field(
+    graphics_quality: GraphicsQuality | None = Field(
         default=None,
-        ge=0,
-        le=2,
-        description="Optional graphics quality level: 0 = Low, 1 = Medium, 2 = High.",
+        description='Optional graphics quality level: "low", "medium", or "high".',
     )
-    vsync: int | None = Field(
+    vsync: StrictBool | None = Field(
         default=None,
-        ge=0,
-        le=1,
-        description="Optional vertical sync: 0 = Off, 1 = On.",
+        description="Optional override for vertical sync.",
     )
     graphics_width: int | None = Field(
         default=None,
@@ -167,39 +174,6 @@ class GameSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    @field_validator("graphics_quality", mode="before")
-    @classmethod
-    def parse_graphics_quality(cls, value: object) -> object:
-        if value is None:
-            return None
-
-        if isinstance(value, str):
-            mapping = {"low": 0, "medium": 1, "high": 2, "max": 2, "maximum": 2}
-            clean = value.strip().lower()
-            if clean in mapping:
-                return mapping[clean]
-
-        return value
-
-    @field_validator("vsync", mode="before")
-    @classmethod
-    def parse_vsync(cls, value: object) -> object:
-        if value is None:
-            return None
-
-        if isinstance(value, bool):
-            return 1 if value else 0
-
-        if isinstance(value, str):
-            clean = value.strip().lower()
-            if clean in ("true", "yes", "on", "1"):
-                return 1
-
-            if clean in ("false", "no", "off", "0"):
-                return 0
-
-        return value
-
     def to_options_map(self) -> dict[str, str]:
         mapping: dict[str, str] = {
             "graphicsfullscreen": "True" if self.graphics_fullscreen else "False",
@@ -210,10 +184,10 @@ class GameSettings(BaseModel):
             mapping["targetframerate"] = str(self.target_frame_rate)
 
         if self.graphics_quality is not None:
-            mapping["graphicsquality"] = str(self.graphics_quality)
+            mapping["graphicsquality"] = GRAPHICS_QUALITY_OPTIONS[self.graphics_quality]
 
         if self.vsync is not None:
-            mapping["vsync"] = str(self.vsync)
+            mapping["vsync"] = "1" if self.vsync else "0"
 
         if self.sound is not None:
             mapping["sound"] = "True" if self.sound else "False"
@@ -259,8 +233,6 @@ class GameSettings(BaseModel):
         data: dict[str, object] = {}
         int_fields = {
             "targetframerate": "target_frame_rate",
-            "graphicsquality": "graphics_quality",
-            "vsync": "vsync",
             "graphicswidth": "graphics_width",
             "graphicsheight": "graphics_height",
         }
@@ -277,6 +249,12 @@ class GameSettings(BaseModel):
                     data[int_fields[key]] = int(val)
                 except ValueError:
                     pass
+            elif key == "graphicsquality":
+                if val in OPTION_TO_GRAPHICS_QUALITY:
+                    data["graphics_quality"] = OPTION_TO_GRAPHICS_QUALITY[val]
+            elif key == "vsync":
+                if val in OPTION_TO_VSYNC:
+                    data["vsync"] = OPTION_TO_VSYNC[val]
             elif key == "graphicsfullscreen":
                 data["graphics_fullscreen"] = val.lower() == "true"
             elif key in ("winposx", "winposy"):

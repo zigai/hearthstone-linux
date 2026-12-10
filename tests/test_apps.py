@@ -75,7 +75,8 @@ scale = 1.75
 
 [game]
 target_frame_rate = 160
-graphics_quality = "max"
+graphics_quality = "high"
+vsync = false
 
 [desktop]
 primary_display = "DP-1"
@@ -98,6 +99,7 @@ dark_wine_colors = true
     assert "musicvolume=0.36" in content
     assert "targetframerate=160" in content
     assert "graphicsquality=2" in content
+    assert "vsync=0" in content
     assert "winposy=0" in content
     assert "graphicswidth=" not in content
 

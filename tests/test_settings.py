@@ -15,8 +15,28 @@ def test_options_txt_import_drops_values_outside_config_limits() -> None:
     assert game.target_frame_rate is None
     assert game.graphics_width is None
     assert game.vsync is None
-    assert game.graphics_quality == 1
+    assert game.graphics_quality == "medium"
     assert game.winposx == 0
+
+
+def test_options_txt_maps_quality_and_vsync_between_strings_booleans_and_numbers() -> None:
+    imported = settings.GameSettings.from_options_txt("graphicsquality=2\nvsync=1\n")
+    assert imported.graphics_quality == "high"
+    assert imported.vsync is True
+    assert imported.to_options_map()["graphicsquality"] == "2"
+    assert imported.to_options_map()["vsync"] == "1"
+
+
+def test_config_rejects_numeric_graphics_quality_and_vsync(tmp_path: Path) -> None:
+    quality_path = tmp_path / "quality.toml"
+    quality_path.write_text("[game]\ngraphics_quality = 2\n", encoding="utf-8")
+    with pytest.raises(HearthstoneError, match=r"game\.graphics_quality"):
+        settings.load_config(quality_path)
+
+    vsync_path = tmp_path / "vsync.toml"
+    vsync_path.write_text("[game]\nvsync = 0\n", encoding="utf-8")
+    with pytest.raises(HearthstoneError, match=r"game\.vsync"):
+        settings.load_config(vsync_path)
 
 
 def test_invalid_config_names_field_without_echoing_value(tmp_path: Path) -> None:
