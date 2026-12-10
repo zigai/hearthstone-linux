@@ -81,6 +81,7 @@ max_worker_threads = 32
 clamp_negative_top = 0
 ```
 Commented lines are optional overrides.
+
 ## License
 
 [GPL-3.0](LICENSE)

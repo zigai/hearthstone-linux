@@ -114,9 +114,7 @@ def _digest(payload: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def config_section_hashes(
-    config: InstallConfig, app_config: HearthstoneConfig
-) -> dict[str, str]:
+def config_section_hashes(config: InstallConfig, app_config: HearthstoneConfig) -> dict[str, str]:
     game = app_config.game
     desktop = app_config.desktop
     hdt = app_config.hdt
@@ -164,9 +162,7 @@ def load_config_state(path: Path) -> dict[str, str]:
         return {}
 
     return {
-        key: value
-        for key, value in raw.items()
-        if isinstance(key, str) and isinstance(value, str)
+        key: value for key, value in raw.items() if isinstance(key, str) and isinstance(value, str)
     }
 
 
