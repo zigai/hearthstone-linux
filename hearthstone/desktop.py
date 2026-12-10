@@ -25,7 +25,7 @@ KWIN_METADATA: dict[str, object] = {
         "Description": "Manages Hearthstone Deck Tracker overlay visibility, stacking, and alignment",
         "EnabledByDefault": True,
         "Id": KWIN_SCRIPT_ID,
-        "License": "MIT",
+        "License": "GPL-3.0",
         "Name": "Hearthstone HDT Overlay Compatibility",
         "Version": "2.2",
     },
