@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from hearthstone.apps import (
-    configure_battlenet_game_arguments,
+    configure_battlenet,
     configure_hdt_and_logs,
     configure_hearthstone_options,
     hdt_clr_environment,
@@ -103,6 +103,7 @@ def config_section_hashes(config: InstallConfig, app_config: HearthstoneConfig) 
     desktop = app_config.desktop
     hdt = app_config.hdt
     return {
+        "battlenet": _digest({"hardware_acceleration": False}),
         "game_options": _digest(game.model_dump(mode="json")),
         "hdt": _digest(hdt.model_dump(mode="json")),
         "launcher": _digest(
@@ -330,7 +331,7 @@ class HearthstoneService:
 
     def _apply_configuration(self, *, skip_kde: bool, reload_desktop: bool) -> None:
         self._app_config = configure_hearthstone_options(self._ctx, self._app_config)
-        configure_battlenet_game_arguments(self._ctx)
+        battlenet_configured = configure_battlenet(self._ctx)
         configure_hdt_and_logs(self._ctx, self._app_config.hdt)
         write_launcher(self._ctx, self._app_config.hdt)
         configure_scaling(self._ctx, self._app_config)
@@ -338,7 +339,11 @@ class HearthstoneService:
         if should_manage_kde(self._app_config.desktop.kde, skip_kde=skip_kde):
             configure_kde(self._ctx, self._app_config, reload_desktop=reload_desktop)
 
-        save_config_state(self._ctx, config_section_hashes(self.config, self._app_config))
+        state = config_section_hashes(self.config, self._app_config)
+        if not battlenet_configured:
+            state.pop("battlenet", None)
+
+        save_config_state(self._ctx, state)
         self._announce_backups()
 
     def _sync_changed_configuration(self) -> None:
@@ -348,36 +353,38 @@ class HearthstoneService:
 
         desired = config_section_hashes(config, self._app_config)
         applied = load_config_state(config.config_state_path)
-        changed = {key for key, digest in desired.items() if applied.get(key) != digest}
+        changed = [key for key, digest in desired.items() if applied.get(key) != digest]
         if not changed:
             return
 
         updated = dict(applied)
         try:
-            if "game_options" in changed:
-                self._app_config = configure_hearthstone_options(self._ctx, self._app_config)
-                updated["game_options"] = desired["game_options"]
-
-            if "hdt" in changed:
-                configure_hdt_and_logs(self._ctx, self._app_config.hdt)
-                updated["hdt"] = desired["hdt"]
-
-            if "launcher" in changed:
-                write_launcher(self._ctx, self._app_config.hdt)
-                updated["launcher"] = desired["launcher"]
-
-            if "scaling" in changed:
-                configure_scaling(self._ctx, self._app_config)
-                updated["scaling"] = desired["scaling"]
-
-            if "kde" in changed:
-                if should_manage_kde(self._app_config.desktop.kde, skip_kde=False):
-                    configure_kde(self._ctx, self._app_config, reload_desktop=False)
-
-                updated["kde"] = desired["kde"]
+            for section in changed:
+                if self._apply_config_section(section):
+                    updated[section] = desired[section]
         finally:
             if updated != applied:
                 save_config_state(self._ctx, updated)
+
+    def _apply_config_section(self, section: str) -> bool:
+        match section:
+            case "battlenet":
+                return configure_battlenet(self._ctx)
+            case "game_options":
+                self._app_config = configure_hearthstone_options(self._ctx, self._app_config)
+            case "hdt":
+                configure_hdt_and_logs(self._ctx, self._app_config.hdt)
+            case "launcher":
+                write_launcher(self._ctx, self._app_config.hdt)
+            case "scaling":
+                configure_scaling(self._ctx, self._app_config)
+            case "kde":
+                if should_manage_kde(self._app_config.desktop.kde, skip_kde=False):
+                    configure_kde(self._ctx, self._app_config, reload_desktop=False)
+            case _:
+                return False
+
+        return True
 
     def _warn_if_configuration_stale(self) -> None:
         config = self.config

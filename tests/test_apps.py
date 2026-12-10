@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tarfile
 from pathlib import Path
 
@@ -212,15 +213,70 @@ def test_proton_install_verifies_sha512_and_returns_native_dir(
     assert (proton_dir / "proton").read_text() == "native runner"
 
 
-def test_battlenet_config_that_is_not_an_object_is_rejected(
+def test_configure_battlenet_disables_hardware_acceleration_and_preserves_settings(
     install_config: settings.InstallConfig,
 ) -> None:
     path = install_config.user_dir / "AppData/Roaming/Battle.net/Battle.net.config"
     path.parent.mkdir(parents=True)
-    path.write_text('["unexpected"]')
+    path.write_text(
+        json.dumps(
+            {
+                "Client": {"AutoLogin": "true", "HardwareAcceleration": "true"},
+                "Games": {
+                    "hs_beta": {
+                        "AdditionalLaunchArguments": "-force-d3d11 -screen-width 1920 -screen-fullscreen 0",
+                        "ServerUid": "hs_beta",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
 
-    with pytest.raises(HearthstoneError, match="expected a JSON object"):
-        apps.configure_battlenet_game_arguments(io.OperationContext(install_config))
+    applied = apps.configure_battlenet(io.OperationContext(install_config))
+
+    assert applied is True
+    updated = json.loads(path.read_text(encoding="utf-8"))
+    assert updated["Client"] == {"AutoLogin": "true", "HardwareAcceleration": "false"}
+    assert updated["Games"]["hs_beta"] == {
+        "AdditionalLaunchArguments": "-force-d3d11",
+        "ServerUid": "hs_beta",
+    }
+
+
+def test_configure_battlenet_skips_when_config_is_missing(
+    install_config: settings.InstallConfig,
+) -> None:
+    path = install_config.user_dir / "AppData/Roaming/Battle.net/Battle.net.config"
+
+    applied = apps.configure_battlenet(io.OperationContext(install_config))
+
+    assert applied is False
+    assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    ("raw", "error_pattern"),
+    [
+        ('["unexpected"]', "expected a JSON object"),
+        ('{"Client": []}', "invalid Client object"),
+        ('{"Games": []}', "invalid Games object"),
+        ('{"Games": {"hs_beta": []}}', "invalid Hearthstone object"),
+    ],
+)
+def test_configure_battlenet_rejects_malformed_config(
+    install_config: settings.InstallConfig,
+    raw: str,
+    error_pattern: str,
+) -> None:
+    path = install_config.user_dir / "AppData/Roaming/Battle.net/Battle.net.config"
+    path.parent.mkdir(parents=True)
+    path.write_text(raw, encoding="utf-8")
+
+    with pytest.raises(HearthstoneError, match=error_pattern):
+        apps.configure_battlenet(io.OperationContext(install_config))
+
+    assert path.read_text(encoding="utf-8") == raw
 
 
 def test_remove_forced_screen_arguments_quote_safe() -> None:

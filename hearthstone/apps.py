@@ -303,13 +303,17 @@ def remove_forced_screen_arguments(arguments: str) -> str:
     return " ".join(result)
 
 
-def configure_battlenet_game_arguments(ctx: OperationContext) -> None:
+def configure_battlenet(ctx: OperationContext) -> bool:
     path = ctx.config.user_dir / "AppData/Roaming/Battle.net/Battle.net.config"
     if not path.exists():
-        ctx.announce("Battle.net config not found; skip Hearthstone launch arguments")
-        return
+        ctx.announce("Battle.net config not found; skip Battle.net settings")
+        return False
 
     config = load_json_object(path)
+    client = config.setdefault("Client", {})
+    if not isinstance(client, dict):
+        raise HearthstoneError(f"invalid Client object in {path}")
+
     games = config.setdefault("Games", {})
     if not isinstance(games, dict):
         raise HearthstoneError(f"invalid Games object in {path}")
@@ -318,9 +322,12 @@ def configure_battlenet_game_arguments(ctx: OperationContext) -> None:
     if not isinstance(hearthstone, dict):
         raise HearthstoneError(f"invalid Hearthstone object in {path}")
 
+    client["HardwareAcceleration"] = "false"
     arguments = str(hearthstone.get("AdditionalLaunchArguments", ""))
     hearthstone["AdditionalLaunchArguments"] = remove_forced_screen_arguments(arguments).strip()
     ctx.write_json(path, config)
+
+    return True
 
 
 def hdt_clr_environment(hdt_settings: HdtSettings) -> dict[str, str]:

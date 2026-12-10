@@ -103,6 +103,11 @@ def _stub_launch_sync_hooks(
     monkeypatch.setattr(service.subprocess, "Popen", lambda *_, **__: None)
     monkeypatch.setattr(
         service,
+        "configure_battlenet",
+        lambda _ctx: (applied.append("battlenet"), True)[1],
+    )
+    monkeypatch.setattr(
+        service,
         "configure_hearthstone_options",
         lambda _ctx, cfg: (applied.append("game_options"), cfg)[1],
     )
@@ -207,10 +212,39 @@ def test_launch_recovers_from_corrupt_state_file(
 
     cfg = settings.HearthstoneConfig()
     HearthstoneService(install_config, cfg).launch("hearthstone")
-    assert applied == ["game_options", "hdt", "launcher", "scaling", "kde"]
+    assert applied == ["battlenet", "game_options", "hdt", "launcher", "scaling", "kde"]
     assert service.load_config_state(install_config.config_state_path) == (
         service.config_section_hashes(install_config, cfg)
     )
+
+
+def test_launch_retries_battlenet_sync_until_config_file_exists(
+    install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    applied = _stub_launch_sync_hooks(install_config, monkeypatch)
+    ready = False
+
+    def fake_configure_battlenet(_ctx: service.OperationContext) -> bool:
+        applied.append("battlenet")
+        return ready
+
+    monkeypatch.setattr(service, "configure_battlenet", fake_configure_battlenet)
+
+    cfg = settings.HearthstoneConfig()
+    HearthstoneService(install_config, cfg).launch("hearthstone")
+    assert "battlenet" not in service.load_config_state(install_config.config_state_path)
+
+    applied.clear()
+    ready = True
+    HearthstoneService(install_config, cfg).launch("hearthstone")
+    assert applied == ["battlenet"]
+    assert service.load_config_state(install_config.config_state_path) == (
+        service.config_section_hashes(install_config, cfg)
+    )
+
+    applied.clear()
+    HearthstoneService(install_config, cfg).launch("hearthstone")
+    assert applied == []
 
 
 def test_configure_writes_config_state_hashes(
@@ -218,13 +252,25 @@ def test_configure_writes_config_state_hashes(
 ) -> None:
     applied = _stub_launch_sync_hooks(install_config, monkeypatch)
     monkeypatch.setattr(service, "find_running_windows_programs", list)
-    monkeypatch.setattr(service, "configure_battlenet_game_arguments", lambda _ctx: None)
     monkeypatch.setattr(service, "configure_desktop", lambda _ctx: None)
 
     cfg = settings.HearthstoneConfig()
     HearthstoneService(install_config, cfg).configure(skip_kde=False)
-    assert applied == ["game_options", "hdt", "launcher", "scaling", "kde"]
+    assert applied == ["game_options", "battlenet", "hdt", "launcher", "scaling", "kde"]
 
     applied.clear()
     HearthstoneService(install_config, cfg).launch("hearthstone")
     assert applied == []
+
+
+def test_configure_defers_battlenet_state_hash_when_config_missing(
+    install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_launch_sync_hooks(install_config, monkeypatch)
+    monkeypatch.setattr(service, "find_running_windows_programs", list)
+    monkeypatch.setattr(service, "configure_desktop", lambda _ctx: None)
+    monkeypatch.setattr(service, "configure_battlenet", lambda _ctx: False)
+
+    cfg = settings.HearthstoneConfig()
+    HearthstoneService(install_config, cfg).configure(skip_kde=False)
+    assert "battlenet" not in service.load_config_state(install_config.config_state_path)
