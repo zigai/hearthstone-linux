@@ -10,7 +10,7 @@ from pathlib import Path
 from hearthstone.distro import find_umu_run
 from hearthstone.errors import HearthstoneError
 from hearthstone.io import OperationContext
-from hearthstone.settings import HearthstoneConfig, InstallConfig
+from hearthstone.settings import GameSettings, HearthstoneConfig, InstallConfig
 
 
 def umu_command() -> list[str]:
@@ -130,6 +130,55 @@ def install_dotnet(ctx: OperationContext, app_config: HearthstoneConfig) -> None
     )
 
 
+def _expected_unity_display_dwords(game: GameSettings) -> dict[str, int]:
+    dwords: dict[str, int] = {
+        "Screenmanager Fullscreen mode_h3630240806": 1 if game.graphics_fullscreen else 3,
+        "Screenmanager Resolution Use Native_h1405027254": 1 if game.graphics_fullscreen else 0,
+    }
+    if game.graphics_width is not None:
+        dwords["Screenmanager Resolution Width_h182942802"] = game.graphics_width
+        dwords["Screenmanager Resolution Window Width_h2524650974"] = game.graphics_width
+
+    if game.graphics_height is not None:
+        dwords["Screenmanager Resolution Height_h2627697771"] = game.graphics_height
+        dwords["Screenmanager Resolution Window Height_h1684712807"] = game.graphics_height
+
+    return dwords
+
+
+def unity_display_registry_drifted(prefix: Path, game: GameSettings) -> bool:
+    """Return whether user.reg's Unity Screenmanager mode or resolution differs from config."""
+    registry = prefix / "user.reg"
+    if not registry.is_file():
+        return False
+
+    try:
+        text = registry.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+
+    section = re.search(
+        r"^\[Software\\\\Blizzard Entertainment\\\\Hearthstone\][^\n]*\n(.*?)(?=^\[|\Z)",
+        text,
+        re.IGNORECASE | re.MULTILINE | re.DOTALL,
+    )
+    if not section:
+        return False
+
+    actual = {
+        name.lower(): int(raw_value, 16)
+        for name, raw_value in re.findall(
+            r'^"([^"]+)"=dword:([0-9a-fA-F]+)\s*$',
+            section.group(1),
+            re.MULTILINE,
+        )
+    }
+    return any(
+        actual.get(name.lower()) != value
+        for name, value in _expected_unity_display_dwords(game).items()
+    )
+
+
 def configure_scaling(ctx: OperationContext, app_config: HearthstoneConfig) -> None:
     dpi = round(96 * ctx.config.scale)
     verb = "would set" if ctx.config.dry_run else "set"
@@ -138,29 +187,15 @@ def configure_scaling(ctx: OperationContext, app_config: HearthstoneConfig) -> N
         return
 
     game = app_config.game
-    fullscreen_mode = 1 if game.graphics_fullscreen else 3
-    use_native = 1 if game.graphics_fullscreen else 0
+    unity_dwords = {
+        **_expected_unity_display_dwords(game),
+        "Screenmanager Window Position X_h4088080503": game.winposx,
+        "Screenmanager Window Position Y_h4088080502": game.winposy,
+    }
     unity_lines = [
         "[HKEY_CURRENT_USER\\Software\\Blizzard Entertainment\\Hearthstone]",
-        f'"Screenmanager Fullscreen mode_h3630240806"=dword:{fullscreen_mode:08x}',
-        f'"Screenmanager Resolution Use Native_h1405027254"=dword:{use_native:08x}',
-        f'"Screenmanager Window Position X_h4088080503"=dword:{game.winposx:08x}',
-        f'"Screenmanager Window Position Y_h4088080502"=dword:{game.winposy:08x}',
+        *(f'"{name}"=dword:{value:08x}' for name, value in unity_dwords.items()),
     ]
-    if game.graphics_width is not None:
-        unity_lines.append(
-            f'"Screenmanager Resolution Width_h182942802"=dword:{game.graphics_width:08x}'
-        )
-        unity_lines.append(
-            f'"Screenmanager Resolution Window Width_h2524650974"=dword:{game.graphics_width:08x}'
-        )
-    if game.graphics_height is not None:
-        unity_lines.append(
-            f'"Screenmanager Resolution Height_h2627697771"=dword:{game.graphics_height:08x}'
-        )
-        unity_lines.append(
-            f'"Screenmanager Resolution Window Height_h1684712807"=dword:{game.graphics_height:08x}'
-        )
 
     sections = [
         "Windows Registry Editor Version 5.00",

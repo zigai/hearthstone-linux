@@ -23,7 +23,7 @@ KWIN_METADATA: dict[str, object] = {
         "Id": KWIN_SCRIPT_ID,
         "License": "GPL-3.0",
         "Name": "Hearthstone HDT Overlay Compatibility",
-        "Version": "2.2",
+        "Version": "2.3",
     },
     "X-Plasma-API": "javascript",
 }

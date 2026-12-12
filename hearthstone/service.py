@@ -22,6 +22,7 @@ from hearthstone.desktop import (
     configure_kde,
     dbus_service_path,
     kwin_script_path,
+    render_overlay_script,
 )
 from hearthstone.distro import find_umu_run, install_system_packages, should_manage_kde
 from hearthstone.errors import ExternalCommandError, HearthstoneError
@@ -43,6 +44,7 @@ from hearthstone.wine import (
     proton_environment,
     systemd_display_environment,
     umu_command,
+    unity_display_registry_drifted,
     windows_path,
 )
 
@@ -127,6 +129,10 @@ def config_section_hashes(config: InstallConfig, app_config: HearthstoneConfig) 
             {
                 "graphics_fullscreen": game.graphics_fullscreen,
                 "kde": desktop.kde,
+                "overlay_script": render_overlay_script(
+                    desktop.primary_display,
+                    start_maximized=game.start_maximized and not game.graphics_fullscreen,
+                ),
                 "primary_display": desktop.primary_display,
                 "start_maximized": game.start_maximized,
             }
@@ -354,6 +360,11 @@ class HearthstoneService:
         desired = config_section_hashes(config, self._app_config)
         applied = load_config_state(config.config_state_path)
         changed = [key for key, digest in desired.items() if applied.get(key) != digest]
+        if "scaling" not in changed and unity_display_registry_drifted(
+            config.prefix, self._app_config.game
+        ):
+            changed.append("scaling")
+
         if not changed:
             return
 

@@ -274,3 +274,33 @@ def test_configure_defers_battlenet_state_hash_when_config_missing(
     cfg = settings.HearthstoneConfig()
     HearthstoneService(install_config, cfg).configure(skip_kde=False)
     assert "battlenet" not in service.load_config_state(install_config.config_state_path)
+
+
+def test_launch_reapplies_scaling_when_unity_registry_drifted(
+    install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    applied = _stub_launch_sync_hooks(install_config, monkeypatch)
+    cfg = settings.HearthstoneConfig(
+        game=settings.GameSettings(
+            graphics_fullscreen=False,
+            graphics_width=3840,
+            graphics_height=2043,
+        )
+    )
+    service.save_config_state(
+        service.OperationContext(install_config),
+        service.config_section_hashes(install_config, cfg),
+    )
+    (install_config.prefix / "user.reg").write_text(
+        "[Software\\\\Blizzard Entertainment\\\\Hearthstone] 1797079466\n"
+        '"Screenmanager Fullscreen mode_h3630240806"=dword:00000003\n'
+        '"Screenmanager Resolution Use Native_h1405027254"=dword:00000000\n'
+        '"Screenmanager Resolution Width_h182942802"=dword:00000f00\n'
+        '"Screenmanager Resolution Window Width_h2524650974"=dword:00000870\n'
+        '"Screenmanager Resolution Height_h2627697771"=dword:000007fb\n'
+        '"Screenmanager Resolution Window Height_h1684712807"=dword:000007fb\n',
+        encoding="utf-8",
+    )
+
+    HearthstoneService(install_config, cfg).launch("hearthstone")
+    assert applied == ["scaling"]

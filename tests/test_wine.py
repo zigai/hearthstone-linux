@@ -127,3 +127,56 @@ def test_configure_scaling_syncs_unity_registry_and_optional_dark_colors(
     wine.configure_scaling(io.OperationContext(install_config), dark_config)
     dark_reg = (install_config.prefix / "display.reg").read_text(encoding="utf-8")
     assert "[HKEY_CURRENT_USER\\Control Panel\\Colors]" in dark_reg
+
+
+def test_unity_display_registry_drifted_detects_mode_and_resolution_changes(
+    install_config: settings.InstallConfig,
+) -> None:
+    install_config.prefix.mkdir(parents=True)
+    game = settings.GameSettings(
+        graphics_fullscreen=False,
+        graphics_width=3840,
+        graphics_height=2043,
+        winposx=0,
+        winposy=0,
+    )
+    user_reg = install_config.prefix / "user.reg"
+    assert not wine.unity_display_registry_drifted(install_config.prefix, game)
+
+    user_reg.write_text("[Software\\\\Other]\n", encoding="utf-8")
+    assert not wine.unity_display_registry_drifted(install_config.prefix, game)
+
+    matching = (
+        "[Software\\\\Blizzard Entertainment\\\\Hearthstone] 1797079466\n"
+        '"Screenmanager Fullscreen mode_h3630240806"=dword:00000003\n'
+        '"Screenmanager Resolution Use Native_h1405027254"=dword:00000000\n'
+        '"Screenmanager Resolution Width_h182942802"=dword:00000f00\n'
+        '"Screenmanager Resolution Window Width_h2524650974"=dword:00000f00\n'
+        '"Screenmanager Resolution Height_h2627697771"=dword:000007fb\n'
+        '"Screenmanager Resolution Window Height_h1684712807"=dword:000007fb\n'
+        '"Screenmanager Window Position X_h4088080503"=dword:fffffffb\n'
+        '"Screenmanager Window Position Y_h4088080502"=dword:fffffff9\n'
+    )
+    user_reg.write_text(matching, encoding="utf-8")
+    assert not wine.unity_display_registry_drifted(install_config.prefix, game)
+
+    clamped_width = matching.replace(
+        '"Screenmanager Resolution Window Width_h2524650974"=dword:00000f00',
+        '"Screenmanager Resolution Window Width_h2524650974"=dword:00000870',
+    )
+    user_reg.write_text(clamped_width, encoding="utf-8")
+    assert wine.unity_display_registry_drifted(install_config.prefix, game)
+
+    flipped_fullscreen = matching.replace(
+        '"Screenmanager Fullscreen mode_h3630240806"=dword:00000003',
+        '"Screenmanager Fullscreen mode_h3630240806"=dword:00000001',
+    )
+    user_reg.write_text(flipped_fullscreen, encoding="utf-8")
+    assert wine.unity_display_registry_drifted(install_config.prefix, game)
+
+    missing_key = matching.replace(
+        '"Screenmanager Resolution Height_h2627697771"=dword:000007fb\n',
+        "",
+    )
+    user_reg.write_text(missing_key, encoding="utf-8")
+    assert wine.unity_display_registry_drifted(install_config.prefix, game)

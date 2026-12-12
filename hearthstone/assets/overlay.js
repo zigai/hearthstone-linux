@@ -11,7 +11,9 @@ const overlays = new Set();
 const unmanagedOverlays = new Set();
 const unmanagedInputState = new Map();
 const initializedGames = new Set();
+const lastGameOutputs = new Map();
 let synchronizing = false;
+let resyncPending = false;
 
 function isRelevantWindow(window) {
     const resClass = String(window.resourceClass || "");
@@ -39,6 +41,7 @@ function identify(window) {
     } else {
         games.delete(window);
         initializedGames.delete(window);
+        lastGameOutputs.delete(window);
     }
 
     if (isManagedOverlay) {
@@ -75,17 +78,51 @@ function resolvePrimaryScreen() {
     return workspace.screens[0];
 }
 
-function usableArea(window) {
+function isSameOutput(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    return Boolean(a.name && b.name && a.name === b.name);
+}
+
+function usableAreaForOutput(output, window) {
     if (
         typeof workspace.clientArea === "function" &&
         typeof KWin !== "undefined" &&
         KWin.MaximizeArea !== undefined
     ) {
-        const area = workspace.clientArea(KWin.MaximizeArea, window);
+        let area = null;
+        if (output && (!window || !isSameOutput(window.output, output))) {
+            if (workspace.currentDesktop !== undefined && workspace.currentDesktop !== null) {
+                area = workspace.clientArea(KWin.MaximizeArea, output, workspace.currentDesktop);
+            }
+        } else if (window) {
+            area = workspace.clientArea(KWin.MaximizeArea, window);
+        }
         if (area && area.width > 0 && area.height > 0) return area;
     }
-    if (window.output && window.output.geometry) return window.output.geometry;
+    if (output && output.geometry) return output.geometry;
+    if (window && window.output && window.output.geometry) return window.output.geometry;
     return null;
+}
+
+function applyFrameGeometry(window, target) {
+    const frame = window.frameGeometry;
+    if (
+        frame &&
+        Math.abs(frame.x - target.x) <= 1 &&
+        Math.abs(frame.y - target.y) <= 1 &&
+        Math.abs(frame.width - target.width) <= 1 &&
+        Math.abs(frame.height - target.height) <= 1
+    ) {
+        return false;
+    }
+    window.frameGeometry = {
+        x: target.x,
+        y: target.y,
+        width: target.width,
+        height: target.height,
+    };
+    return true;
 }
 
 function framesOverlap(a, b) {
@@ -136,44 +173,71 @@ function isGameCovered(game) {
 
 function placeAndClampGame(game) {
     const primary = PRIMARY_DISPLAY ? resolvePrimaryScreen() : null;
+    const currentOutput = game.output || null;
+    const previousOutput = lastGameOutputs.get(game) || null;
+    const targetOutput = primary || currentOutput;
 
-    if (primary && game.output && game.output !== primary) {
-        if (START_MAXIMIZED && game.fullScreen) {
-            game.fullScreen = false;
-        }
-        game.frameGeometry = {
-            x: primary.geometry.x,
-            y: primary.geometry.y,
-            width: Math.min(game.frameGeometry.width, primary.geometry.width),
-            height: Math.min(game.frameGeometry.height, primary.geometry.height),
-        };
-        return;
-    }
+    if (primary && currentOutput && !isSameOutput(currentOutput, primary)) {
+        const area = usableAreaForOutput(primary, game);
+        if (!area) return;
 
-    if (!initializedGames.has(game)) {
-        initializedGames.add(game);
         if (START_MAXIMIZED) {
             if (game.fullScreen) {
                 game.fullScreen = false;
             }
+            initializedGames.add(game);
+            lastGameOutputs.set(game, primary);
+            applyFrameGeometry(game, area);
+            return;
+        }
+
+        const frame = game.frameGeometry;
+        lastGameOutputs.set(game, primary);
+        applyFrameGeometry(game, {
+            x: area.x,
+            y: area.y,
+            width: Math.min(frame.width, area.width),
+            height: Math.min(frame.height, area.height),
+        });
+        return;
+    }
+
+    const movedToDifferentOutput = Boolean(
+        previousOutput && currentOutput && !isSameOutput(previousOutput, currentOutput),
+    );
+
+    if (
+        !initializedGames.has(game) ||
+        (START_MAXIMIZED && movedToDifferentOutput && !game.fullScreen)
+    ) {
+        if (START_MAXIMIZED) {
+            if (!initializedGames.has(game) && game.fullScreen) {
+                game.fullScreen = false;
+            }
             // Fit directly to the usable work area rather than calling setMaximize,
             // because Unity 6 rejects _NET_WM_STATE_MAXIMIZED and snaps back to its old size.
-            const area = usableArea(game);
+            const area = usableAreaForOutput(targetOutput, game);
             if (area) {
-                game.frameGeometry = {
-                    x: area.x,
-                    y: area.y,
-                    width: area.width,
-                    height: area.height,
-                };
-                return;
+                initializedGames.add(game);
+                if (targetOutput) lastGameOutputs.set(game, targetOutput);
+                applyFrameGeometry(game, area);
             }
+            return;
         }
+
+        if (targetOutput) {
+            initializedGames.add(game);
+            lastGameOutputs.set(game, targetOutput);
+        }
+    }
+
+    if (currentOutput) {
+        lastGameOutputs.set(game, currentOutput);
     }
 
     if (game.fullScreen) return;
 
-    const area = usableArea(game);
+    const area = usableAreaForOutput(targetOutput, game);
     if (!area) return;
 
     const frame = game.frameGeometry;
@@ -181,15 +245,7 @@ function placeAndClampGame(game) {
     const height = Math.min(frame.height, area.height);
     const x = Math.max(area.x, Math.min(frame.x, area.x + area.width - width));
     const y = Math.max(area.y, Math.min(frame.y, area.y + area.height - height));
-
-    if (
-        Math.abs(frame.x - x) > 1 ||
-        Math.abs(frame.y - y) > 1 ||
-        Math.abs(frame.width - width) > 1 ||
-        Math.abs(frame.height - height) > 1
-    ) {
-        game.frameGeometry = { x, y, width, height };
-    }
+    applyFrameGeometry(game, { x, y, width, height });
 }
 
 function syncUnmanagedOverlayInput(overlay, enabled) {
@@ -205,88 +261,100 @@ function syncUnmanagedOverlayInput(overlay, enabled) {
     );
 }
 
+function synchronizeOnce() {
+    const active = workspace.activeWindow;
+    const visibleGames = Array.from(games).filter((w) => !w.minimized);
+
+    for (const game of visibleGames) {
+        placeAndClampGame(game);
+    }
+
+    for (const overlay of overlays) {
+        let targetGame = null;
+        if (
+            overlay.transientFor &&
+            games.has(overlay.transientFor) &&
+            !overlay.transientFor.minimized
+        ) {
+            targetGame = overlay.transientFor;
+        } else if (visibleGames.length > 0) {
+            targetGame = visibleGames[0];
+        }
+
+        const covered = !targetGame || isGameCovered(targetGame);
+        const show = Boolean(targetGame) && !covered;
+        const activeIsStack = Boolean(active && (games.has(active) || overlays.has(active)));
+        const activeOnOtherScreen = Boolean(
+            targetGame &&
+            active &&
+            !activeIsStack &&
+            targetGame.output &&
+            active.output &&
+            active.output !== targetGame.output,
+        );
+        const above = show && (activeIsStack || activeOnOtherScreen);
+
+        if (!show) {
+            if (overlay.keepAbove) overlay.keepAbove = false;
+            if (!overlay.minimized) overlay.minimized = true;
+            continue;
+        }
+
+        if (overlay.minimized) overlay.minimized = false;
+        if (overlay.keepAbove !== above) overlay.keepAbove = above;
+
+        const client = targetGame.clientGeometry;
+        const frame = overlay.frameGeometry;
+        if (Math.abs(frame.x - client.x) > 1 || Math.abs(frame.y - client.y) > 1) {
+            overlay.frameGeometry = {
+                x: client.x,
+                y: client.y,
+                width: frame.width,
+                height: frame.height,
+            };
+        }
+    }
+
+    for (const overlay of unmanagedOverlays) {
+        let targetGame = null;
+        const overlayFrame = overlay.frameGeometry;
+        for (const game of games) {
+            if (framesOverlap(overlayFrame, game.frameGeometry)) {
+                targetGame = game;
+                break;
+            }
+        }
+        if (!targetGame && visibleGames.length > 0) {
+            targetGame = visibleGames[0];
+        }
+
+        const show = Boolean(targetGame) && !isGameCovered(targetGame);
+        const targetOpacity = show ? 1 : 0;
+        if (overlay.opacity !== targetOpacity) {
+            overlay.opacity = targetOpacity;
+        }
+        if (unmanagedInputState.get(overlay) !== show) {
+            unmanagedInputState.set(overlay, show);
+            syncUnmanagedOverlayInput(overlay, show);
+        }
+    }
+}
+
 function synchronize() {
-    if (synchronizing) return;
+    if (synchronizing) {
+        resyncPending = true;
+        return;
+    }
     synchronizing = true;
     try {
-        const active = workspace.activeWindow;
-        const visibleGames = Array.from(games).filter((w) => !w.minimized);
-
-        for (const game of visibleGames) {
-            placeAndClampGame(game);
-        }
-
-        for (const overlay of overlays) {
-            let targetGame = null;
-            if (
-                overlay.transientFor &&
-                games.has(overlay.transientFor) &&
-                !overlay.transientFor.minimized
-            ) {
-                targetGame = overlay.transientFor;
-            } else if (visibleGames.length > 0) {
-                targetGame = visibleGames[0];
-            }
-
-            const covered = !targetGame || isGameCovered(targetGame);
-            const show = Boolean(targetGame) && !covered;
-            const activeIsStack = Boolean(active && (games.has(active) || overlays.has(active)));
-            const activeOnOtherScreen = Boolean(
-                targetGame &&
-                active &&
-                !activeIsStack &&
-                targetGame.output &&
-                active.output &&
-                active.output !== targetGame.output,
-            );
-            const above = show && (activeIsStack || activeOnOtherScreen);
-
-            if (!show) {
-                if (overlay.keepAbove) overlay.keepAbove = false;
-                if (!overlay.minimized) overlay.minimized = true;
-                continue;
-            }
-
-            if (overlay.minimized) overlay.minimized = false;
-            if (overlay.keepAbove !== above) overlay.keepAbove = above;
-
-            const client = targetGame.clientGeometry;
-            const frame = overlay.frameGeometry;
-            if (Math.abs(frame.x - client.x) > 1 || Math.abs(frame.y - client.y) > 1) {
-                overlay.frameGeometry = {
-                    x: client.x,
-                    y: client.y,
-                    width: frame.width,
-                    height: frame.height,
-                };
-            }
-        }
-
-        for (const overlay of unmanagedOverlays) {
-            let targetGame = null;
-            const overlayFrame = overlay.frameGeometry;
-            for (const game of games) {
-                if (framesOverlap(overlayFrame, game.frameGeometry)) {
-                    targetGame = game;
-                    break;
-                }
-            }
-            if (!targetGame && visibleGames.length > 0) {
-                targetGame = visibleGames[0];
-            }
-
-            const show = Boolean(targetGame) && !isGameCovered(targetGame);
-            const targetOpacity = show ? 1 : 0;
-            if (overlay.opacity !== targetOpacity) {
-                overlay.opacity = targetOpacity;
-            }
-            if (unmanagedInputState.get(overlay) !== show) {
-                unmanagedInputState.set(overlay, show);
-                syncUnmanagedOverlayInput(overlay, show);
-            }
+        for (let pass = 0; pass < 3; pass++) {
+            resyncPending = false;
+            synchronizeOnce();
+            if (!resyncPending) break;
         }
     } finally {
         synchronizing = false;
+        resyncPending = false;
     }
 }
 
@@ -327,6 +395,7 @@ function watch(window) {
             unmanagedOverlays.delete(window);
             unmanagedInputState.delete(window);
             initializedGames.delete(window);
+            lastGameOutputs.delete(window);
             synchronize();
         });
     }
