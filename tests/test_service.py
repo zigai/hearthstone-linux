@@ -304,3 +304,117 @@ def test_launch_reapplies_scaling_when_unity_registry_drifted(
 
     HearthstoneService(install_config, cfg).launch("hearthstone")
     assert applied == ["scaling"]
+
+
+def test_skipped_kde_setup_is_not_marked_applied_and_retries_on_launch(
+    install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    applied = _stub_launch_sync_hooks(install_config, monkeypatch)
+    monkeypatch.setattr(service, "find_running_windows_programs", list)
+    monkeypatch.setattr(service, "configure_desktop", lambda _ctx: None)
+    monkeypatch.setattr(
+        service,
+        "should_manage_kde",
+        lambda mode, *, skip_kde: not skip_kde and mode != "disabled",
+    )
+
+    cfg = settings.HearthstoneConfig()
+    HearthstoneService(install_config, cfg).configure(skip_kde=True)
+    assert "kde" not in applied
+    assert "kde" not in service.load_config_state(install_config.config_state_path)
+
+    applied.clear()
+    HearthstoneService(install_config, cfg).launch("hearthstone")
+    assert applied == ["kde"]
+    assert service.load_config_state(install_config.config_state_path) == (
+        service.config_section_hashes(install_config, cfg)
+    )
+
+    applied.clear()
+    HearthstoneService(install_config, cfg).launch("hearthstone")
+    assert applied == []
+
+
+def test_undetected_kde_does_not_mark_applied_or_warn_when_running(
+    tmp_path: Path,
+    install_config: settings.InstallConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    applied = _stub_launch_sync_hooks(install_config, monkeypatch)
+    monkeypatch.setattr(service, "find_running_windows_programs", list)
+    monkeypatch.setattr(service, "configure_desktop", lambda _ctx: None)
+    kde_detected = False
+    monkeypatch.setattr(
+        service,
+        "should_manage_kde",
+        lambda mode, *, skip_kde: not skip_kde and mode != "disabled" and kde_detected,
+    )
+
+    cfg = settings.HearthstoneConfig()
+    HearthstoneService(install_config, cfg).configure(skip_kde=False)
+    assert "kde" not in applied
+    assert "kde" not in service.load_config_state(install_config.config_state_path)
+
+    applied.clear()
+    HearthstoneService(install_config, cfg).launch("hearthstone")
+    assert applied == []
+    assert "kde" not in service.load_config_state(install_config.config_state_path)
+
+    other_wine = tmp_path / "proton/files/bin/wine"
+    other_wine.parent.mkdir(parents=True)
+    other_wine.write_bytes(b"wine")
+    env = {"WINEPREFIX": str(install_config.prefix), "PROTONPATH": str(tmp_path / "proton")}
+    monkeypatch.setattr(
+        wine.WineSession, "discover", staticmethod(lambda _prefix: wine.WineSession(123, env))
+    )
+    monkeypatch.setattr(wine.shutil, "which", lambda _: "/usr/bin/nsenter")
+
+    HearthstoneService(install_config, cfg).launch("hearthstone")
+    assert applied == []
+    assert "config.toml changed" not in capsys.readouterr().out
+
+    monkeypatch.setattr(wine.WineSession, "discover", staticmethod(lambda _prefix: None))
+    kde_detected = True
+    HearthstoneService(install_config, cfg).launch("hearthstone")
+    assert applied == ["kde"]
+    assert service.load_config_state(install_config.config_state_path) == (
+        service.config_section_hashes(install_config, cfg)
+    )
+
+
+def test_disabled_kde_does_not_warn_as_stale_when_running(
+    tmp_path: Path,
+    install_config: settings.InstallConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    applied = _stub_launch_sync_hooks(install_config, monkeypatch)
+    monkeypatch.setattr(service, "find_running_windows_programs", list)
+    monkeypatch.setattr(service, "configure_desktop", lambda _ctx: None)
+    monkeypatch.setattr(
+        service,
+        "should_manage_kde",
+        lambda mode, *, skip_kde: not skip_kde and mode != "disabled",
+    )
+
+    cfg = settings.HearthstoneConfig(desktop=settings.DesktopSettings(kde="disabled"))
+    HearthstoneService(install_config, cfg).configure(skip_kde=False)
+    assert "kde" not in applied
+    assert service.load_config_state(install_config.config_state_path) == (
+        service.config_section_hashes(install_config, cfg)
+    )
+
+    other_wine = tmp_path / "proton/files/bin/wine"
+    other_wine.parent.mkdir(parents=True)
+    other_wine.write_bytes(b"wine")
+    env = {"WINEPREFIX": str(install_config.prefix), "PROTONPATH": str(tmp_path / "proton")}
+    monkeypatch.setattr(
+        wine.WineSession, "discover", staticmethod(lambda _prefix: wine.WineSession(123, env))
+    )
+    monkeypatch.setattr(wine.shutil, "which", lambda _: "/usr/bin/nsenter")
+
+    applied.clear()
+    HearthstoneService(install_config, cfg).launch("hearthstone")
+    assert applied == []
+    assert "config.toml changed" not in capsys.readouterr().out

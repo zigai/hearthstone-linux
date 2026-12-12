@@ -342,12 +342,14 @@ class HearthstoneService:
         write_launcher(self._ctx, self._app_config.hdt)
         configure_scaling(self._ctx, self._app_config)
         configure_desktop(self._ctx)
-        if should_manage_kde(self._app_config.desktop.kde, skip_kde=skip_kde):
-            configure_kde(self._ctx, self._app_config, reload_desktop=reload_desktop)
+        kde_applied = self._apply_kde_section(skip_kde=skip_kde, reload_desktop=reload_desktop)
 
         state = config_section_hashes(self.config, self._app_config)
         if not battlenet_configured:
             state.pop("battlenet", None)
+
+        if not kde_applied:
+            state.pop("kde", None)
 
         save_config_state(self._ctx, state)
         self._announce_backups()
@@ -390,12 +392,18 @@ class HearthstoneService:
             case "scaling":
                 configure_scaling(self._ctx, self._app_config)
             case "kde":
-                if should_manage_kde(self._app_config.desktop.kde, skip_kde=False):
-                    configure_kde(self._ctx, self._app_config, reload_desktop=False)
+                return self._apply_kde_section(skip_kde=False, reload_desktop=False)
             case _:
                 return False
 
         return True
+
+    def _apply_kde_section(self, *, skip_kde: bool, reload_desktop: bool) -> bool:
+        if should_manage_kde(self._app_config.desktop.kde, skip_kde=skip_kde):
+            configure_kde(self._ctx, self._app_config, reload_desktop=reload_desktop)
+            return True
+
+        return self._app_config.desktop.kde == "disabled"
 
     def _warn_if_configuration_stale(self) -> None:
         config = self.config
@@ -403,6 +411,12 @@ class HearthstoneService:
             return
 
         desired = config_section_hashes(config, self._app_config)
+        if (
+            not should_manage_kde(self._app_config.desktop.kde, skip_kde=False)
+            and self._app_config.desktop.kde != "disabled"
+        ):
+            desired.pop("kde", None)
+
         applied = load_config_state(config.config_state_path)
         if any(applied.get(key) != digest for key, digest in desired.items()):
             self._ctx.announce(
