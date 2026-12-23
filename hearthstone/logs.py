@@ -54,17 +54,17 @@ _WINE_LEVELS: dict[str, LogLevel] = {
     "fixme": "debug",
     "trace": "trace",
 }
-_DURATION_UNITS: dict[str, timedelta] = {
-    "ns": timedelta(microseconds=0.001),
-    "us": timedelta(microseconds=1),
-    "µs": timedelta(microseconds=1),
-    "μs": timedelta(microseconds=1),
-    "ms": timedelta(milliseconds=1),
-    "s": timedelta(seconds=1),
-    "m": timedelta(minutes=1),
-    "h": timedelta(hours=1),
-    "d": timedelta(days=1),
-    "w": timedelta(weeks=1),
+_DURATION_MICROSECONDS: dict[str, float] = {
+    "ns": 0.001,
+    "us": 1,
+    "µs": 1,
+    "μs": 1,
+    "ms": 1_000,
+    "s": 1_000_000,
+    "m": 60_000_000,
+    "h": 3_600_000_000,
+    "d": 86_400_000_000,
+    "w": 604_800_000_000,
 }
 _MAX_DURATION = timedelta(days=100_000)
 _DURATION_PART = re.compile(r"(\d+\.?\d*|\.\d+)(ns|us|µs|μs|ms|s|m|h|d|w)")
@@ -274,8 +274,14 @@ def parse_duration(value: str) -> timedelta | None:
 
     total = timedelta()
     for match in _DURATION_PART.finditer(value):
-        total += float(match.group(1)) * _DURATION_UNITS[match.group(2)]
-        if total > _MAX_DURATION:
+        amount = float(match.group(1))
+        try:
+            part = timedelta(microseconds=amount * _DURATION_MICROSECONDS[match.group(2)])
+            total += part
+        except OverflowError:
+            return None
+
+        if (amount > 0 and not part) or total > _MAX_DURATION:
             return None
 
     return total
@@ -299,7 +305,10 @@ def parse_time_filter(value: str, *, now: datetime, utc: bool) -> datetime:
         return now - duration
 
     if _RFC3339.fullmatch(text):
-        return datetime.fromisoformat(text)
+        try:
+            return datetime.fromisoformat(text)
+        except ValueError:
+            raise _invalid_time_filter() from None
 
     for layout in _LOCAL_LAYOUTS:
         try:
@@ -362,7 +371,15 @@ class LogStore:
         """Rotate a non-empty active log to its backup and return the active path."""
         self.log_dir.mkdir(parents=True, exist_ok=True)
         active = self.active_path(component)
-        if active.is_file() and active.stat().st_size > 0:
+        try:
+            info = active.lstat()
+        except FileNotFoundError:
+            return active
+
+        if not stat.S_ISREG(info.st_mode):
+            raise HearthstoneError(f"log path is not a regular file: {active}")
+
+        if info.st_size > 0:
             try:
                 active.replace(self.previous_path(component))
             except OSError:
@@ -518,6 +535,7 @@ class TailedLog:
         lines = self._read_complete()
         identity = _file_identity(self.path)
         if identity is not None and identity != self._identity:
+            lines.extend(self._read_complete())
             self.close()
             lines.extend(self.read_existing(keep_partial=True))
 

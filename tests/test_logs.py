@@ -11,6 +11,7 @@ import pytest
 from interfacy import UsageError
 
 from hearthstone import cli, logs
+from hearthstone.errors import HearthstoneError
 from hearthstone.logview import LogRenderer, color_enabled, format_relative, safe_text
 
 NOW = datetime(2026, 3, 15, 12, 0, 0, tzinfo=UTC)
@@ -383,8 +384,13 @@ def test_parse_duration_accepts_compound_and_fractional_units(
     assert logs.parse_duration(text) == expected
 
 
-@pytest.mark.parametrize("text", ["", "5", "m", "1x", "1d x", "-1h", "1h-"])
+@pytest.mark.parametrize("text", ["", "5", "m", "1x", "1d x", "-1h", "1h-", "500ns"])
 def test_parse_duration_rejects_malformed_values(text: str) -> None:
+    assert logs.parse_duration(text) is None
+
+
+@pytest.mark.parametrize("text", ["30000000000h", "1" + "0" * 400 + "s", "100001d"])
+def test_parse_duration_rejects_oversized_values(text: str) -> None:
     assert logs.parse_duration(text) is None
 
 
@@ -410,9 +416,53 @@ def test_parse_time_filter_resolves_keywords_clocks_and_timestamps() -> None:
     )
 
 
-def test_parse_time_filter_rejects_garbage() -> None:
+@pytest.mark.parametrize(
+    "text", ["sometime", "0000-00-00T00:00:00Z", "2026-13-01T00:00:00Z", "2026-01-01T25:00:00Z"]
+)
+def test_parse_time_filter_rejects_invalid_values(text: str) -> None:
     with pytest.raises(UsageError):
-        logs.parse_time_filter("sometime", now=NOW, utc=True)
+        logs.parse_time_filter(text, now=NOW, utc=True)
+
+
+def test_prepare_launch_log_rotates_regular_log_and_rejects_symlink(prefix: Path) -> None:
+    store = logs.LogStore(prefix / "logs")
+    active = write_log(prefix, "hdt.log", "old\n")
+
+    assert store.prepare_launch_log("hdt") == active
+
+    assert not active.exists()
+    assert store.previous_path("hdt").read_text(encoding="utf-8") == "old\n"
+
+    target = write_log(prefix, "target.txt", "keep\n")
+    active.symlink_to(target)
+
+    with pytest.raises(HearthstoneError, match="not a regular file"):
+        store.prepare_launch_log("hdt")
+
+    assert active.is_symlink()
+    assert store.previous_path("hdt").read_text(encoding="utf-8") == "old\n"
+
+
+def test_poll_keeps_lines_written_just_before_rotation(
+    prefix: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    active = write_log(prefix, "hdt.log", "history\n")
+    tail = logs.TailedLog("hdt", active)
+    tail.open_at_end()
+    file_identity = logs._file_identity
+
+    def rotate_after_first_read(path: Path) -> tuple[int, int] | None:
+        with active.open("a", encoding="utf-8") as handle:
+            handle.write("late\n")
+
+        active.replace(active.with_suffix(".prev.log"))
+        active.write_text("fresh\n", encoding="utf-8")
+        return file_identity(path)
+
+    monkeypatch.setattr(logs, "_file_identity", rotate_after_first_read)
+
+    assert tail.poll() == ["late", "fresh"]
+    tail.close()
 
 
 def test_watch_prints_only_new_lines_across_append_truncate_and_rotation(
