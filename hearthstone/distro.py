@@ -187,9 +187,14 @@ def install_umu_zipapp(
 
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
-    temporary.write_bytes(payload)
-    temporary.chmod(0o755)
-    temporary.replace(target)
+    try:
+        temporary.write_bytes(payload)
+        temporary.chmod(0o755)
+        temporary.replace(target)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
     ctx.announce(f"installed umu-run zipapp to {target}")
     return target
 

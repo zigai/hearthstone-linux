@@ -40,8 +40,8 @@ class OperationContext:
         if real_path in self.backed_up_paths:
             return
 
-        self.backed_up_paths.add(real_path)
         if self.config.dry_run:
+            self.backed_up_paths.add(real_path)
             self.announce(f"would back up {path}")
             return
 
@@ -52,15 +52,15 @@ class OperationContext:
 
         digest = hashlib.sha256(str(real_path).encode()).hexdigest()[:10]
         target = self.backup_root / f"{path.name}.{digest}"
-        if target.exists():
-            return
+        if not target.exists():
+            if path.is_dir() and not path.is_symlink():
+                shutil.copytree(path, target, symlinks=True)
+            elif path.is_symlink():
+                target.symlink_to(path.readlink())
+            else:
+                shutil.copy2(path, target)
 
-        if path.is_dir() and not path.is_symlink():
-            shutil.copytree(path, target, symlinks=True)
-        elif path.is_symlink():
-            target.symlink_to(path.readlink())
-        else:
-            shutil.copy2(path, target)
+        self.backed_up_paths.add(real_path)
 
     def run(
         self,
@@ -110,14 +110,18 @@ class OperationContext:
 
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-        temporary.write_text(text, encoding="utf-8")
-        if original_mode is not None:
-            try:
-                temporary.chmod(original_mode)
-            except OSError:
-                pass
+        try:
+            temporary.write_text(text, encoding="utf-8")
+            if original_mode is not None:
+                try:
+                    temporary.chmod(original_mode)
+                except OSError:
+                    pass
 
-        temporary.replace(path)
+            temporary.replace(path)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
 
 
 def load_json_object(path: Path) -> dict[str, object]:
@@ -281,7 +285,7 @@ def replace_ini_section_values(text: str, section: str, values: dict[str, str]) 
         if "=" not in raw:
             continue
 
-        key = raw.split("=", 1)[0]
+        key = raw.split("=", 1)[0].strip()
         if key in remaining:
             newline = "\r\n" if lines[index].endswith("\r\n") else "\n"
             lines[index] = f"{key}={remaining.pop(key)}{newline}"
@@ -290,8 +294,13 @@ def replace_ini_section_values(text: str, section: str, values: dict[str, str]) 
     while insertion > start + 1 and not lines[insertion - 1].strip():
         insertion -= 1
 
-    additions = [f"{key}={value}\n" for key, value in remaining.items()]
-    lines[insertion:insertion] = additions
+    if remaining:
+        newline = "\r\n" if "\r\n" in text else "\n"
+        if not lines[insertion - 1].endswith("\n"):
+            lines[insertion - 1] += newline
+
+        lines[insertion:insertion] = [f"{key}={value}{newline}" for key, value in remaining.items()]
+
     return "".join(lines)
 
 

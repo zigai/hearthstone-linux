@@ -65,3 +65,72 @@ def test_atomic_write_preserves_symlink_and_permissions(
     assert link.is_symlink()
     assert source.read_text() == "new"
     assert (source.stat().st_mode & 0o777) == 0o600
+
+
+def test_failed_atomic_write_leaves_original_and_no_temporary_file(
+    tmp_path: Path, install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "settings.txt"
+    target.write_text("old")
+
+    def fail_replace(_self: Path, _target: Path) -> Path:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    with pytest.raises(OSError, match="replace failed"):
+        io.OperationContext(install_config).write_text(target, "new", backup=False)
+
+    assert target.read_text() == "old"
+    assert [p.name for p in tmp_path.iterdir()] == ["settings.txt"]
+
+
+def test_backup_is_retried_after_failed_copy(
+    tmp_path: Path, install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "game.cfg"
+    source.write_text("original")
+    ctx = io.OperationContext(install_config)
+    real_copy2 = io.shutil.copy2
+
+    def fail_copy(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(io.shutil, "copy2", fail_copy)
+    with pytest.raises(OSError, match="disk full"):
+        ctx.backup(source)
+
+    monkeypatch.setattr(io.shutil, "copy2", real_copy2)
+    ctx.backup(source)
+
+    assert ctx.backup_root is not None
+    assert [p.read_text() for p in ctx.backup_root.iterdir()] == ["original"]
+
+
+def test_update_section_terminates_last_line_before_appending() -> None:
+    text = "[Plugins]\nFoo=bar"
+
+    updated = io.replace_ini_section_values(text, "Plugins", {"Baz": "1"})
+
+    assert updated == "[Plugins]\nFoo=bar\nBaz=1\n"
+
+
+def test_update_section_terminates_header_without_newline() -> None:
+    updated = io.replace_ini_section_values("[Plugins]", "Plugins", {"Baz": "1"})
+
+    assert updated == "[Plugins]\nBaz=1\n"
+
+
+def test_update_section_appends_with_crlf_when_file_uses_crlf() -> None:
+    text = "[Plugins]\r\nFoo=bar"
+
+    updated = io.replace_ini_section_values(text, "Plugins", {"Baz": "1"})
+
+    assert updated == "[Plugins]\r\nFoo=bar\r\nBaz=1\r\n"
+
+
+def test_update_section_replaces_key_with_spaces_around_equals() -> None:
+    text = "[Plugins]\nFoo = bar\nOther=1\n"
+
+    updated = io.replace_ini_section_values(text, "Plugins", {"Foo": "baz"})
+
+    assert updated == "[Plugins]\nFoo=baz\nOther=1\n"

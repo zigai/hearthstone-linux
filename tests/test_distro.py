@@ -73,11 +73,7 @@ def test_install_system_packages_debian_runs_apt_and_umu_zipapp(
     assert umu_calls == [True]
 
 
-def test_install_umu_zipapp_extracts_executable(
-    tmp_path: Path, install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(distro, "find_umu_run", lambda: None)
-
+def umu_release_transport() -> httpx2.MockTransport:
     tar_buffer = stdlib_io.BytesIO()
     with tarfile.open(fileobj=tar_buffer, mode="w") as bundle:
         payload = b"#!/usr/bin/env python3\nprint('umu')\n"
@@ -103,8 +99,16 @@ def test_install_umu_zipapp_extracts_executable(
 
         return httpx2.Response(200, content=archive_bytes)
 
+    return httpx2.MockTransport(handler)
+
+
+def test_install_umu_zipapp_extracts_executable(
+    tmp_path: Path, install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(distro, "find_umu_run", lambda: None)
+
     destination = tmp_path / "bin/umu-run"
-    with io.HttpClient(transport=httpx2.MockTransport(handler)) as http:
+    with io.HttpClient(transport=umu_release_transport()) as http:
         installed = distro.install_umu_zipapp(
             io.OperationContext(install_config), http, destination=destination
         )
@@ -112,6 +116,30 @@ def test_install_umu_zipapp_extracts_executable(
     assert installed == destination
     assert destination.read_bytes().startswith(b"#!/usr/bin/env python3")
     assert (destination.stat().st_mode & 0o111) == 0o111
+
+
+def test_failed_umu_zipapp_install_leaves_original_and_no_temporary_file(
+    tmp_path: Path, install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(distro, "find_umu_run", lambda: None)
+    destination = tmp_path / "bin/umu-run"
+    destination.parent.mkdir()
+    destination.write_bytes(b"old")
+
+    def fail_replace(_self: Path, _target: Path) -> Path:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    with (
+        io.HttpClient(transport=umu_release_transport()) as http,
+        pytest.raises(OSError, match="replace failed"),
+    ):
+        distro.install_umu_zipapp(
+            io.OperationContext(install_config), http, destination=destination
+        )
+
+    assert destination.read_bytes() == b"old"
+    assert [p.name for p in destination.parent.iterdir()] == ["umu-run"]
 
 
 def test_should_manage_kde_auto_detects_desktop(monkeypatch: pytest.MonkeyPatch) -> None:
