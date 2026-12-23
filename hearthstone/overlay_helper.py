@@ -61,7 +61,7 @@ class OverlayInput(Protocol):
 
 def parse_pid_argument(value: str) -> int | None:
     text = value.strip()
-    if not text.isdigit():
+    if not (text.isascii() and text.isdigit()):
         return None
 
     pid = int(text)
@@ -112,12 +112,15 @@ class X11OverlayWindows:
         except DisplayError as e:
             raise HearthstoneError(f"cannot connect to the X11 display: {e}") from e
 
-        if not display.has_extension("SHAPE"):
-            display.close()
-            raise HearthstoneError("the X11 display does not support the SHAPE extension")
+        try:
+            if not display.has_extension("SHAPE"):
+                raise HearthstoneError("the X11 display does not support the SHAPE extension")
 
-        display.set_error_handler(_ignore_async_x_error)
-        return cls(display)
+            display.set_error_handler(_ignore_async_x_error)
+            return cls(display)
+        except BaseException:
+            display.close()
+            raise
 
     def __enter__(self) -> Self:
         return self

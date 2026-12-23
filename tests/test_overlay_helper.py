@@ -95,6 +95,8 @@ def test_pid_argument_parsing() -> None:
     assert overlay_helper.parse_pid_argument("-5") is None
     assert overlay_helper.parse_pid_argument("inf") is None
     assert overlay_helper.parse_pid_argument("not-a-pid") is None
+    assert overlay_helper.parse_pid_argument("²") is None
+    assert overlay_helper.parse_pid_argument("٣") is None
 
 
 def test_overlay_window_matching() -> None:

@@ -318,7 +318,7 @@ function synchronizeOnce() {
     for (const overlay of unmanagedOverlays) {
         let targetGame = null;
         const overlayFrame = overlay.frameGeometry;
-        for (const game of games) {
+        for (const game of visibleGames) {
             if (framesOverlap(overlayFrame, game.frameGeometry)) {
                 targetGame = game;
                 break;

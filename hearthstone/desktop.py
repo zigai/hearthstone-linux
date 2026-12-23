@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from importlib.resources import files
@@ -53,8 +54,11 @@ def render_dbus_service(executable: str) -> str:
 def render_overlay_script(primary_display: str | None, *, start_maximized: bool = True) -> str:
     template = files("hearthstone.assets").joinpath("overlay.js").read_text(encoding="utf-8")
     target = (primary_display or "").strip()
-    rendered = template.replace('"__PRIMARY_DISPLAY__"', json.dumps(target), 1)
-    return rendered.replace("__START_MAXIMIZED__", "true" if start_maximized else "false", 1)
+    replacements = {
+        '"__PRIMARY_DISPLAY__"': json.dumps(target),
+        "__START_MAXIMIZED__": "true" if start_maximized else "false",
+    }
+    return re.sub("|".join(map(re.escape, replacements)), lambda m: replacements[m.group()], template)
 
 
 def cli_executable() -> str:
