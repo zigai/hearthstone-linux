@@ -131,14 +131,14 @@ function makeWindow({{ caption, resourceClass = "steam_app_default", output, fra
 
 {scenario_js}
 """
-    result = subprocess.run(
+    process = subprocess.run(
         [node, "-e", harness],
         capture_output=True,
         text=True,
         check=True,
         timeout=10,
     )
-    return json.loads(result.stdout)
+    return json.loads(process.stdout)
 
 
 def test_overlay_script_moves_and_maximizes_game_from_portrait_monitor_to_primary() -> None:

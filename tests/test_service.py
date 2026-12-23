@@ -52,7 +52,7 @@ def test_launch_joins_existing_wine_sandbox_with_matching_proton_binary(
         assert command[7:] == [
             "cmd.exe",
             "/c",
-            wine.windows_path(install_config.launcher),
+            wine.windows_path(install_config.launcher_path),
             "hearthstone",
         ]
     else:
@@ -82,7 +82,7 @@ def test_launch_bootstraps_umu_when_no_wine_session_exists(
 
     HearthstoneService(install_config, settings.HearthstoneConfig()).launch("hearthstone")
     command, kwargs = calls[0]
-    assert command == ["umu-run", str(install_config.launcher), "hearthstone"]
+    assert command == ["umu-run", str(install_config.launcher_path), "hearthstone"]
     env = kwargs["env"]
     assert isinstance(env, dict)
     assert env["DISPLAY"] == ":1"
@@ -104,33 +104,33 @@ def _stub_launch_sync_hooks(
     monkeypatch.setattr(
         service,
         "configure_battlenet",
-        lambda _ctx: (applied.append("battlenet"), True)[1],
+        lambda _context: (applied.append("battlenet"), True)[1],
     )
     monkeypatch.setattr(
         service,
         "configure_hearthstone_options",
-        lambda _ctx, cfg: (applied.append("game_options"), cfg)[1],
+        lambda _context, config: (applied.append("game_options"), config)[1],
     )
     monkeypatch.setattr(
         service,
         "configure_hdt_and_logs",
-        lambda _ctx, _hdt: applied.append("hdt"),
+        lambda _context, _hdt: applied.append("hdt"),
     )
     monkeypatch.setattr(
         service,
         "write_launcher",
-        lambda _ctx, _hdt: applied.append("launcher"),
+        lambda _context, _hdt: applied.append("launcher"),
     )
     monkeypatch.setattr(
         service,
         "configure_scaling",
-        lambda _ctx, _cfg: applied.append("scaling"),
+        lambda _context, _config: applied.append("scaling"),
     )
     monkeypatch.setattr(service, "should_manage_kde", lambda _mode, *, skip_kde: not skip_kde)
     monkeypatch.setattr(
         service,
         "configure_kde",
-        lambda _ctx, _cfg, *, reload_desktop: applied.append("kde"),
+        lambda _context, _config, *, reload_desktop: applied.append("kde"),
     )
     return applied
 
@@ -185,7 +185,9 @@ def test_launch_records_only_succeeded_sections_on_partial_failure(
         service.config_section_hashes(install_config, initial),
     )
 
-    def fail_scaling(_ctx: service.OperationContext, _cfg: settings.HearthstoneConfig) -> None:
+    def fail_scaling(
+        _context: service.OperationContext, _config: settings.HearthstoneConfig
+    ) -> None:
         raise RuntimeError("reg.exe failed")
 
     monkeypatch.setattr(service, "configure_scaling", fail_scaling)
@@ -210,11 +212,11 @@ def test_launch_recovers_from_corrupt_state_file(
     applied = _stub_launch_sync_hooks(install_config, monkeypatch)
     install_config.config_state_path.write_text("{not valid json", encoding="utf-8")
 
-    cfg = settings.HearthstoneConfig()
-    HearthstoneService(install_config, cfg).launch("hearthstone")
+    config = settings.HearthstoneConfig()
+    HearthstoneService(install_config, config).launch("hearthstone")
     assert applied == ["battlenet", "game_options", "hdt", "launcher", "scaling", "kde"]
     assert service.load_config_state(install_config.config_state_path) == (
-        service.config_section_hashes(install_config, cfg)
+        service.config_section_hashes(install_config, config)
     )
 
 
@@ -224,26 +226,26 @@ def test_launch_retries_battlenet_sync_until_config_file_exists(
     applied = _stub_launch_sync_hooks(install_config, monkeypatch)
     ready = False
 
-    def fake_configure_battlenet(_ctx: service.OperationContext) -> bool:
+    def fake_configure_battlenet(_context: service.OperationContext) -> bool:
         applied.append("battlenet")
         return ready
 
     monkeypatch.setattr(service, "configure_battlenet", fake_configure_battlenet)
 
-    cfg = settings.HearthstoneConfig()
-    HearthstoneService(install_config, cfg).launch("hearthstone")
+    config = settings.HearthstoneConfig()
+    HearthstoneService(install_config, config).launch("hearthstone")
     assert "battlenet" not in service.load_config_state(install_config.config_state_path)
 
     applied.clear()
     ready = True
-    HearthstoneService(install_config, cfg).launch("hearthstone")
+    HearthstoneService(install_config, config).launch("hearthstone")
     assert applied == ["battlenet"]
     assert service.load_config_state(install_config.config_state_path) == (
-        service.config_section_hashes(install_config, cfg)
+        service.config_section_hashes(install_config, config)
     )
 
     applied.clear()
-    HearthstoneService(install_config, cfg).launch("hearthstone")
+    HearthstoneService(install_config, config).launch("hearthstone")
     assert applied == []
 
 
@@ -252,14 +254,14 @@ def test_configure_writes_config_state_hashes(
 ) -> None:
     applied = _stub_launch_sync_hooks(install_config, monkeypatch)
     monkeypatch.setattr(service, "find_running_windows_programs", list)
-    monkeypatch.setattr(service, "configure_desktop", lambda _ctx: None)
+    monkeypatch.setattr(service, "configure_desktop", lambda _context: None)
 
-    cfg = settings.HearthstoneConfig()
-    HearthstoneService(install_config, cfg).configure(skip_kde=False)
+    config = settings.HearthstoneConfig()
+    HearthstoneService(install_config, config).configure(skip_kde=False)
     assert applied == ["game_options", "battlenet", "hdt", "launcher", "scaling", "kde"]
 
     applied.clear()
-    HearthstoneService(install_config, cfg).launch("hearthstone")
+    HearthstoneService(install_config, config).launch("hearthstone")
     assert applied == []
 
 
@@ -268,11 +270,11 @@ def test_configure_defers_battlenet_state_hash_when_config_missing(
 ) -> None:
     _stub_launch_sync_hooks(install_config, monkeypatch)
     monkeypatch.setattr(service, "find_running_windows_programs", list)
-    monkeypatch.setattr(service, "configure_desktop", lambda _ctx: None)
-    monkeypatch.setattr(service, "configure_battlenet", lambda _ctx: False)
+    monkeypatch.setattr(service, "configure_desktop", lambda _context: None)
+    monkeypatch.setattr(service, "configure_battlenet", lambda _context: False)
 
-    cfg = settings.HearthstoneConfig()
-    HearthstoneService(install_config, cfg).configure(skip_kde=False)
+    config = settings.HearthstoneConfig()
+    HearthstoneService(install_config, config).configure(skip_kde=False)
     assert "battlenet" not in service.load_config_state(install_config.config_state_path)
 
 
@@ -280,7 +282,7 @@ def test_launch_reapplies_scaling_when_unity_registry_drifted(
     install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     applied = _stub_launch_sync_hooks(install_config, monkeypatch)
-    cfg = settings.HearthstoneConfig(
+    config = settings.HearthstoneConfig(
         game=settings.GameSettings(
             graphics_fullscreen=False,
             graphics_width=3840,
@@ -289,7 +291,7 @@ def test_launch_reapplies_scaling_when_unity_registry_drifted(
     )
     service.save_config_state(
         service.OperationContext(install_config),
-        service.config_section_hashes(install_config, cfg),
+        service.config_section_hashes(install_config, config),
     )
     (install_config.prefix / "user.reg").write_text(
         "[Software\\\\Blizzard Entertainment\\\\Hearthstone] 1797079466\n"
@@ -302,7 +304,7 @@ def test_launch_reapplies_scaling_when_unity_registry_drifted(
         encoding="utf-8",
     )
 
-    HearthstoneService(install_config, cfg).launch("hearthstone")
+    HearthstoneService(install_config, config).launch("hearthstone")
     assert applied == ["scaling"]
 
 
@@ -311,27 +313,27 @@ def test_skipped_kde_setup_is_not_marked_applied_and_retries_on_launch(
 ) -> None:
     applied = _stub_launch_sync_hooks(install_config, monkeypatch)
     monkeypatch.setattr(service, "find_running_windows_programs", list)
-    monkeypatch.setattr(service, "configure_desktop", lambda _ctx: None)
+    monkeypatch.setattr(service, "configure_desktop", lambda _context: None)
     monkeypatch.setattr(
         service,
         "should_manage_kde",
         lambda mode, *, skip_kde: not skip_kde and mode != "disabled",
     )
 
-    cfg = settings.HearthstoneConfig()
-    HearthstoneService(install_config, cfg).configure(skip_kde=True)
+    config = settings.HearthstoneConfig()
+    HearthstoneService(install_config, config).configure(skip_kde=True)
     assert "kde" not in applied
     assert "kde" not in service.load_config_state(install_config.config_state_path)
 
     applied.clear()
-    HearthstoneService(install_config, cfg).launch("hearthstone")
+    HearthstoneService(install_config, config).launch("hearthstone")
     assert applied == ["kde"]
     assert service.load_config_state(install_config.config_state_path) == (
-        service.config_section_hashes(install_config, cfg)
+        service.config_section_hashes(install_config, config)
     )
 
     applied.clear()
-    HearthstoneService(install_config, cfg).launch("hearthstone")
+    HearthstoneService(install_config, config).launch("hearthstone")
     assert applied == []
 
 
@@ -343,7 +345,7 @@ def test_undetected_kde_does_not_mark_applied_or_warn_when_running(
 ) -> None:
     applied = _stub_launch_sync_hooks(install_config, monkeypatch)
     monkeypatch.setattr(service, "find_running_windows_programs", list)
-    monkeypatch.setattr(service, "configure_desktop", lambda _ctx: None)
+    monkeypatch.setattr(service, "configure_desktop", lambda _context: None)
     kde_detected = False
     monkeypatch.setattr(
         service,
@@ -351,13 +353,13 @@ def test_undetected_kde_does_not_mark_applied_or_warn_when_running(
         lambda mode, *, skip_kde: not skip_kde and mode != "disabled" and kde_detected,
     )
 
-    cfg = settings.HearthstoneConfig()
-    HearthstoneService(install_config, cfg).configure(skip_kde=False)
+    config = settings.HearthstoneConfig()
+    HearthstoneService(install_config, config).configure(skip_kde=False)
     assert "kde" not in applied
     assert "kde" not in service.load_config_state(install_config.config_state_path)
 
     applied.clear()
-    HearthstoneService(install_config, cfg).launch("hearthstone")
+    HearthstoneService(install_config, config).launch("hearthstone")
     assert applied == []
     assert "kde" not in service.load_config_state(install_config.config_state_path)
 
@@ -370,16 +372,16 @@ def test_undetected_kde_does_not_mark_applied_or_warn_when_running(
     )
     monkeypatch.setattr(wine.shutil, "which", lambda _: "/usr/bin/nsenter")
 
-    HearthstoneService(install_config, cfg).launch("hearthstone")
+    HearthstoneService(install_config, config).launch("hearthstone")
     assert applied == []
     assert "config.toml changed" not in capsys.readouterr().out
 
     monkeypatch.setattr(wine.WineSession, "discover", staticmethod(lambda _prefix: None))
     kde_detected = True
-    HearthstoneService(install_config, cfg).launch("hearthstone")
+    HearthstoneService(install_config, config).launch("hearthstone")
     assert applied == ["kde"]
     assert service.load_config_state(install_config.config_state_path) == (
-        service.config_section_hashes(install_config, cfg)
+        service.config_section_hashes(install_config, config)
     )
 
 
@@ -391,18 +393,18 @@ def test_disabled_kde_does_not_warn_as_stale_when_running(
 ) -> None:
     applied = _stub_launch_sync_hooks(install_config, monkeypatch)
     monkeypatch.setattr(service, "find_running_windows_programs", list)
-    monkeypatch.setattr(service, "configure_desktop", lambda _ctx: None)
+    monkeypatch.setattr(service, "configure_desktop", lambda _context: None)
     monkeypatch.setattr(
         service,
         "should_manage_kde",
         lambda mode, *, skip_kde: not skip_kde and mode != "disabled",
     )
 
-    cfg = settings.HearthstoneConfig(desktop=settings.DesktopSettings(kde="disabled"))
-    HearthstoneService(install_config, cfg).configure(skip_kde=False)
+    config = settings.HearthstoneConfig(desktop=settings.DesktopSettings(kde="disabled"))
+    HearthstoneService(install_config, config).configure(skip_kde=False)
     assert "kde" not in applied
     assert service.load_config_state(install_config.config_state_path) == (
-        service.config_section_hashes(install_config, cfg)
+        service.config_section_hashes(install_config, config)
     )
 
     other_wine = tmp_path / "proton/files/bin/wine"
@@ -415,6 +417,6 @@ def test_disabled_kde_does_not_warn_as_stale_when_running(
     monkeypatch.setattr(wine.shutil, "which", lambda _: "/usr/bin/nsenter")
 
     applied.clear()
-    HearthstoneService(install_config, cfg).launch("hearthstone")
+    HearthstoneService(install_config, config).launch("hearthstone")
     assert applied == []
     assert "config.toml changed" not in capsys.readouterr().out

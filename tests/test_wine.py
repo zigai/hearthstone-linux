@@ -141,10 +141,10 @@ def test_unity_display_registry_drifted_detects_mode_and_resolution_changes(
         winposy=0,
     )
     user_reg = install_config.prefix / "user.reg"
-    assert not wine.unity_display_registry_drifted(install_config.prefix, game)
+    assert not wine.has_unity_display_registry_drifted(install_config.prefix, game)
 
     user_reg.write_text("[Software\\\\Other]\n", encoding="utf-8")
-    assert not wine.unity_display_registry_drifted(install_config.prefix, game)
+    assert not wine.has_unity_display_registry_drifted(install_config.prefix, game)
 
     matching = (
         "[Software\\\\Blizzard Entertainment\\\\Hearthstone] 1797079466\n"
@@ -158,25 +158,25 @@ def test_unity_display_registry_drifted_detects_mode_and_resolution_changes(
         '"Screenmanager Window Position Y_h4088080502"=dword:fffffff9\n'
     )
     user_reg.write_text(matching, encoding="utf-8")
-    assert not wine.unity_display_registry_drifted(install_config.prefix, game)
+    assert not wine.has_unity_display_registry_drifted(install_config.prefix, game)
 
     clamped_width = matching.replace(
         '"Screenmanager Resolution Window Width_h2524650974"=dword:00000f00',
         '"Screenmanager Resolution Window Width_h2524650974"=dword:00000870',
     )
     user_reg.write_text(clamped_width, encoding="utf-8")
-    assert wine.unity_display_registry_drifted(install_config.prefix, game)
+    assert wine.has_unity_display_registry_drifted(install_config.prefix, game)
 
     flipped_fullscreen = matching.replace(
         '"Screenmanager Fullscreen mode_h3630240806"=dword:00000003',
         '"Screenmanager Fullscreen mode_h3630240806"=dword:00000001',
     )
     user_reg.write_text(flipped_fullscreen, encoding="utf-8")
-    assert wine.unity_display_registry_drifted(install_config.prefix, game)
+    assert wine.has_unity_display_registry_drifted(install_config.prefix, game)
 
     missing_key = matching.replace(
         '"Screenmanager Resolution Height_h2627697771"=dword:000007fb\n',
         "",
     )
     user_reg.write_text(missing_key, encoding="utf-8")
-    assert wine.unity_display_registry_drifted(install_config.prefix, game)
+    assert wine.has_unity_display_registry_drifted(install_config.prefix, game)

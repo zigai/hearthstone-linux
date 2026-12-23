@@ -12,7 +12,7 @@ from hearthstone.apps import (
     configure_hdt_and_logs,
     configure_hearthstone_options,
     hdt_clr_environment,
-    install_battle_net,
+    install_battlenet,
     install_hdt,
     install_proton,
     write_launcher,
@@ -40,11 +40,11 @@ from hearthstone.wine import (
     ensure_prefix,
     find_running_windows_programs,
     has_native_dotnet,
+    has_unity_display_registry_drifted,
     install_dotnet,
     proton_environment,
     systemd_display_environment,
     umu_command,
-    unity_display_registry_drifted,
     windows_path,
 )
 
@@ -157,12 +157,12 @@ def load_config_state(path: Path) -> dict[str, str]:
     }
 
 
-def save_config_state(ctx: OperationContext, state: dict[str, str]) -> None:
-    if ctx.config.dry_run:
+def save_config_state(context: OperationContext, state: dict[str, str]) -> None:
+    if context.config.dry_run:
         return
 
-    ctx.write_text(
-        ctx.config.config_state_path,
+    context.write_text(
+        context.config.config_state_path,
         json.dumps(state, indent=2, sort_keys=True) + "\n",
         backup=False,
     )
@@ -172,12 +172,12 @@ class HearthstoneService:
     """Runs install, configure, update, launch, and verify workflows for one resolved setup."""
 
     def __init__(self, config: InstallConfig, app_config: HearthstoneConfig) -> None:
-        self._ctx = OperationContext(config)
+        self._context = OperationContext(config)
         self._app_config = app_config
 
     @property
     def config(self) -> InstallConfig:
-        return self._ctx.config
+        return self._context.config
 
     def install(
         self,
@@ -195,31 +195,31 @@ class HearthstoneService:
         confirm_install(self.config)
         with HttpClient() as http:
             if not skip_packages:
-                install_system_packages(self._ctx, http)
+                install_system_packages(self._context, http)
 
             if not skip_proton:
-                proton_dir = install_proton(self._ctx, http)
-                self._ctx.config = replace(self.config, proton_dir=proton_dir)
+                proton_dir = install_proton(self._context, http)
+                self._context.config = replace(self.config, proton_dir=proton_dir)
 
-            ensure_prefix(self._ctx, self._app_config)
-            self._ctx.config = replace(
+            ensure_prefix(self._context, self._app_config)
+            self._context.config = replace(
                 self.config,
                 windows_user=resolve_windows_user(
                     self.config.drive_c, self._app_config.runtime.windows_user
                 ),
             )
             if not skip_dotnet:
-                install_dotnet(self._ctx, self._app_config)
+                install_dotnet(self._context, self._app_config)
 
             if not skip_battlenet:
-                install_battle_net(self._ctx, http, battlenet_url, self._app_config)
+                install_battlenet(self._context, http, battlenet_url, self._app_config)
 
             if not skip_hdt:
-                install_hdt(self._ctx, http, hdt_url, self._app_config)
+                install_hdt(self._context, http, hdt_url, self._app_config)
 
         self._apply_configuration(skip_kde=skip_kde, reload_desktop=reload_desktop)
         if self.config.dry_run:
-            self._ctx.announce("dry run complete; no changes were made")
+            self._context.announce("dry run complete; no changes were made")
             return
 
         print("\nSetup complete. Install Hearthstone in Battle.net if it is not installed yet.")
@@ -238,12 +238,12 @@ class HearthstoneService:
 
         confirm_hdt_update(config)
         with HttpClient() as http:
-            install_hdt(self._ctx, http, hdt_url, self._app_config)
+            install_hdt(self._context, http, hdt_url, self._app_config)
 
-        write_launcher(self._ctx, self._app_config.hdt)
+        write_launcher(self._context, self._app_config.hdt)
         self._announce_backups()
         if config.dry_run:
-            self._ctx.announce("dry run complete; no changes were made")
+            self._context.announce("dry run complete; no changes were made")
             return
 
         print("\nHDT update complete.")
@@ -264,7 +264,7 @@ class HearthstoneService:
         else:
             self._warn_if_configuration_stale()
             if app in {"all", "hearthstone"}:
-                arguments = ["cmd.exe", "/c", windows_path(config.launcher), *arguments[1:]]
+                arguments = ["cmd.exe", "/c", windows_path(config.launcher_path), *arguments[1:]]
 
             command = session.join_command(config.proton_dir, arguments)
             env = session.env
@@ -292,12 +292,12 @@ class HearthstoneService:
         config = self.config
         checks = {
             "Wine prefix": config.drive_c.is_dir(),
-            "Battle.net": config.battle_net_exe.is_file(),
+            "Battle.net": config.battlenet_exe.is_file(),
             "Hearthstone": (config.hearthstone_dir / "Hearthstone.exe").is_file(),
             "HDT": config.hdt_exe.is_file() or config.hdt_current_exe.is_file(),
             "native .NET 4.8": has_native_dotnet(config.prefix),
             "Hearthstone logging": (config.hearthstone_data_dir / "log.config").is_file(),
-            "combined launcher": config.launcher.is_file(),
+            "combined launcher": config.launcher_path.is_file(),
             config.proton_version: (config.proton_dir / "proton").is_file(),
             "UMU runtime": find_umu_run() is not None,
             "HDT native updater": (config.hdt_install_dir / "Update.exe").is_file(),
@@ -325,23 +325,23 @@ class HearthstoneService:
                 return [str(config.hdt_exe)]
             case "battlenet":
                 return [
-                    str(config.battle_net_exe),
+                    str(config.battlenet_exe),
                     "--disable-gpu",
                     "--disable-gpu-compositing",
                     f"--force-device-scale-factor={config.scale:g}",
                 ]
             case "hearthstone":
-                return [str(config.launcher), "hearthstone"]
+                return [str(config.launcher_path), "hearthstone"]
             case "all":
-                return [str(config.launcher)]
+                return [str(config.launcher_path)]
 
     def _apply_configuration(self, *, skip_kde: bool, reload_desktop: bool) -> None:
-        self._app_config = configure_hearthstone_options(self._ctx, self._app_config)
-        battlenet_configured = configure_battlenet(self._ctx)
-        configure_hdt_and_logs(self._ctx, self._app_config.hdt)
-        write_launcher(self._ctx, self._app_config.hdt)
-        configure_scaling(self._ctx, self._app_config)
-        configure_desktop(self._ctx)
+        self._app_config = configure_hearthstone_options(self._context, self._app_config)
+        battlenet_configured = configure_battlenet(self._context)
+        configure_hdt_and_logs(self._context, self._app_config.hdt)
+        write_launcher(self._context, self._app_config.hdt)
+        configure_scaling(self._context, self._app_config)
+        configure_desktop(self._context)
         kde_applied = self._apply_kde_section(skip_kde=skip_kde, reload_desktop=reload_desktop)
 
         state = config_section_hashes(self.config, self._app_config)
@@ -351,7 +351,7 @@ class HearthstoneService:
         if not kde_applied:
             state.pop("kde", None)
 
-        save_config_state(self._ctx, state)
+        save_config_state(self._context, state)
         self._announce_backups()
 
     def _sync_changed_configuration(self) -> None:
@@ -362,7 +362,7 @@ class HearthstoneService:
         desired = config_section_hashes(config, self._app_config)
         applied = load_config_state(config.config_state_path)
         changed = [key for key, digest in desired.items() if applied.get(key) != digest]
-        if "scaling" not in changed and unity_display_registry_drifted(
+        if "scaling" not in changed and has_unity_display_registry_drifted(
             config.prefix, self._app_config.game
         ):
             changed.append("scaling")
@@ -377,20 +377,20 @@ class HearthstoneService:
                     updated[section] = desired[section]
         finally:
             if updated != applied:
-                save_config_state(self._ctx, updated)
+                save_config_state(self._context, updated)
 
     def _apply_config_section(self, section: str) -> bool:
         match section:
             case "battlenet":
-                return configure_battlenet(self._ctx)
+                return configure_battlenet(self._context)
             case "game_options":
-                self._app_config = configure_hearthstone_options(self._ctx, self._app_config)
+                self._app_config = configure_hearthstone_options(self._context, self._app_config)
             case "hdt":
-                configure_hdt_and_logs(self._ctx, self._app_config.hdt)
+                configure_hdt_and_logs(self._context, self._app_config.hdt)
             case "launcher":
-                write_launcher(self._ctx, self._app_config.hdt)
+                write_launcher(self._context, self._app_config.hdt)
             case "scaling":
-                configure_scaling(self._ctx, self._app_config)
+                configure_scaling(self._context, self._app_config)
             case "kde":
                 return self._apply_kde_section(skip_kde=False, reload_desktop=False)
             case _:
@@ -400,7 +400,7 @@ class HearthstoneService:
 
     def _apply_kde_section(self, *, skip_kde: bool, reload_desktop: bool) -> bool:
         if should_manage_kde(self._app_config.desktop.kde, skip_kde=skip_kde):
-            configure_kde(self._ctx, self._app_config, reload_desktop=reload_desktop)
+            configure_kde(self._context, self._app_config, reload_desktop=reload_desktop)
             return True
 
         return self._app_config.desktop.kde == "disabled"
@@ -419,10 +419,10 @@ class HearthstoneService:
 
         applied = load_config_state(config.config_state_path)
         if any(applied.get(key) != digest for key, digest in desired.items()):
-            self._ctx.announce(
+            self._context.announce(
                 "config.toml changed; close running apps and relaunch to apply settings"
             )
 
     def _announce_backups(self) -> None:
-        if self._ctx.backup_root:
-            self._ctx.announce(f"backups: {self._ctx.backup_root}")
+        if self._context.backup_root:
+            self._context.announce(f"backups: {self._context.backup_root}")

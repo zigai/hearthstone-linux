@@ -35,16 +35,16 @@ class PackageManagerSpec:
     installed_marker: str | None = None
 
     def is_package_installed(self, package: str) -> bool:
-        result = subprocess.run(
+        process = subprocess.run(
             [*self.query_command, package],
             capture_output=True,
             text=True,
             check=False,
         )
-        if result.returncode != 0:
+        if process.returncode != 0:
             return False
 
-        return self.installed_marker is None or self.installed_marker in result.stdout
+        return self.installed_marker is None or self.installed_marker in process.stdout
 
 
 PACKAGE_MANAGERS: tuple[PackageManagerSpec, ...] = (
@@ -96,15 +96,15 @@ PACKAGE_MANAGERS: tuple[PackageManagerSpec, ...] = (
 
 
 def parse_os_release(text: str) -> dict[str, str]:
-    result: dict[str, str] = {}
+    values: dict[str, str] = {}
     for line in text.splitlines():
         if not line or line.startswith("#") or "=" not in line:
             continue
 
         key, value = line.split("=", 1)
-        result[key] = value.strip().strip("\"'")
+        values[key] = value.strip().strip("\"'")
 
-    return result
+    return values
 
 
 def find_package_manager(
@@ -147,19 +147,19 @@ def find_umu_run() -> Path | None:
 
 
 def install_umu_zipapp(
-    ctx: OperationContext,
+    context: OperationContext,
     http: HttpClient,
     *,
     destination: Path | None = None,
 ) -> Path:
     existing = find_umu_run()
     if existing is not None:
-        ctx.announce(f"umu-run already installed ({existing})")
+        context.announce(f"umu-run already installed ({existing})")
         return existing
 
     target = destination or local_umu_path()
-    if ctx.config.dry_run:
-        ctx.announce(f"would install official umu-launcher zipapp to {target}")
+    if context.config.dry_run:
+        context.announce(f"would install official umu-launcher zipapp to {target}")
         return target
 
     with tempfile.TemporaryDirectory(prefix="hearthstone-linux-umu-") as temp_name:
@@ -169,7 +169,7 @@ def install_umu_zipapp(
             "a umu-launcher zipapp archive (*-zipapp.tar)",
         )
         archive = Path(temp_name) / Path(asset_url).name
-        ctx.announce(f"download {asset_url}")
+        context.announce(f"download {asset_url}")
         http.download(asset_url, archive)
         with tarfile.open(archive, "r:*") as bundle:
             member = next(
@@ -195,12 +195,12 @@ def install_umu_zipapp(
         temporary.unlink(missing_ok=True)
         raise
 
-    ctx.announce(f"installed umu-run zipapp to {target}")
+    context.announce(f"installed umu-run zipapp to {target}")
     return target
 
 
 def install_system_packages(
-    ctx: OperationContext,
+    context: OperationContext,
     http: HttpClient,
     *,
     os_release_path: Path = Path("/etc/os-release"),
@@ -215,22 +215,22 @@ def install_system_packages(
                 + "; install them manually or pass --skip-packages"
             )
 
-        ctx.announce("required system tools already installed")
-        install_umu_zipapp(ctx, http)
+        context.announce("required system tools already installed")
+        install_umu_zipapp(context, http)
         return
 
     missing = [package for package in spec.packages if not spec.is_package_installed(package)]
     if missing:
         if spec.refresh_command is not None:
-            ctx.run(list(spec.refresh_command))
+            context.run(list(spec.refresh_command))
 
-        assume_yes = [spec.assume_yes_flag] if ctx.config.yes else []
-        ctx.run([*spec.install_command, *assume_yes, *missing])
+        assume_yes = [spec.assume_yes_flag] if context.config.yes else []
+        context.run([*spec.install_command, *assume_yes, *missing])
     else:
-        ctx.announce(f"{spec.family} prerequisites already installed")
+        context.announce(f"{spec.family} prerequisites already installed")
 
     if not spec.includes_umu:
-        install_umu_zipapp(ctx, http)
+        install_umu_zipapp(context, http)
 
 
 def is_kde_desktop(env: Mapping[str, str] | None = None) -> bool:

@@ -67,15 +67,15 @@ Verbose=True
 """
 
 
-def install_proton(ctx: OperationContext, http: HttpClient) -> Path:
+def install_proton(context: OperationContext, http: HttpClient) -> Path:
     """Install the configured GE-Proton release and return its directory."""
-    config = ctx.config
+    config = context.config
     if (config.proton_dir / "proton").is_file():
-        ctx.announce(f"{config.proton_version} already installed")
+        context.announce(f"{config.proton_version} already installed")
         return config.proton_dir
 
     if config.dry_run:
-        ctx.announce(f"would install and verify {config.proton_version}")
+        context.announce(f"would install and verify {config.proton_version}")
         return config.proton_dir
 
     with tempfile.TemporaryDirectory(prefix="hearthstone-linux-proton-") as temp_name:
@@ -93,10 +93,10 @@ def install_proton(ctx: OperationContext, http: HttpClient) -> Path:
             lambda name: name == checksum_name,
             "the matching SHA-512 checksum",
         )
-        temp = Path(temp_name)
-        archive = temp / Path(archive_url).name
-        checksum = temp / Path(checksum_url).name
-        ctx.announce(f"download {archive_url}")
+        temp_dir = Path(temp_name)
+        archive = temp_dir / Path(archive_url).name
+        checksum = temp_dir / Path(checksum_url).name
+        context.announce(f"download {archive_url}")
         http.download(archive_url, archive)
         http.download(checksum_url, checksum)
         expected = checksum.read_text(encoding="utf-8").split()[0].lower()
@@ -114,33 +114,33 @@ def install_proton(ctx: OperationContext, http: HttpClient) -> Path:
     return proton_dir
 
 
-def install_battle_net(
-    ctx: OperationContext, http: HttpClient, url: str, app_config: HearthstoneConfig
+def install_battlenet(
+    context: OperationContext, http: HttpClient, url: str, app_config: HearthstoneConfig
 ) -> None:
-    if ctx.config.battle_net_exe.is_file():
-        ctx.announce("Battle.net already installed")
+    if context.config.battlenet_exe.is_file():
+        context.announce("Battle.net already installed")
         return
 
-    if ctx.config.dry_run:
-        ctx.announce(f"would download and run Battle.net installer from {url}")
+    if context.config.dry_run:
+        context.announce(f"would download and run Battle.net installer from {url}")
         return
 
     with tempfile.TemporaryDirectory(prefix="hearthstone-linux-bnet-") as temp_name:
         installer = Path(temp_name) / "Battle.net-Setup.exe"
         http.download(url, installer)
-        ctx.run(
+        context.run(
             [*umu_command(), str(installer)],
-            env=proton_environment(ctx.config, app_config),
+            env=proton_environment(context.config, app_config),
         )
 
-    if not ctx.config.battle_net_exe.is_file():
+    if not context.config.battlenet_exe.is_file():
         raise HearthstoneError(
             "Battle.net was not installed; complete its interactive installer and retry"
         )
 
 
 def update_hdt_config(
-    ctx: OperationContext,
+    context: OperationContext,
     path: Path,
     values: dict[str, str],
     *,
@@ -185,23 +185,23 @@ def update_hdt_config(
         return
 
     declaration = re.match(r"\s*<\?xml.*?\?>", text, re.DOTALL)
-    prefix = declaration.group(0).lstrip() + "\n" if declaration else ""
-    ctx.write_text(path, prefix + ElementTree.tostring(root, encoding="unicode"))
+    xml_declaration = declaration.group(0).lstrip() + "\n" if declaration else ""
+    context.write_text(path, xml_declaration + ElementTree.tostring(root, encoding="unicode"))
 
 
 def install_hdt(
-    ctx: OperationContext,
+    context: OperationContext,
     http: HttpClient,
     asset_url: str | None,
     app_config: HearthstoneConfig,
 ) -> None:
-    version = ctx.config.hdt_version
-    if ctx.config.dry_run:
-        ctx.announce(f"would install HDT {version} with its native Velopack updater")
+    version = context.config.hdt_version
+    if context.config.dry_run:
+        context.announce(f"would install HDT {version} with its native Velopack updater")
         return
 
-    profile = ctx.config.hdt_profile_dir
-    had_updater = (ctx.config.hdt_install_dir / "Update.exe").is_file()
+    profile = context.config.hdt_profile_dir
+    had_updater = (context.config.hdt_install_dir / "Update.exe").is_file()
     with tempfile.TemporaryDirectory(prefix="hearthstone-linux-hdt-") as temp_name:
         if asset_url is None:
             release = http.fetch_github_release(
@@ -212,33 +212,33 @@ def install_hdt(
                 "HDT-Installer.exe",
             )
 
-        ctx.backup(profile)
-        ctx.backup(ctx.config.hdt_install_dir)
+        context.backup(profile)
+        context.backup(context.config.hdt_install_dir)
         installer = Path(temp_name) / "HDT-Installer.exe"
         http.download(asset_url, installer)
-        ctx.run(
+        context.run(
             [*umu_command(), str(installer), "--silent"],
-            env=proton_environment(ctx.config, app_config),
+            env=proton_environment(context.config, app_config),
         )
 
-    if not (ctx.config.hdt_install_dir / "Update.exe").is_file() or not (
-        ctx.config.hdt_current_exe.is_file() or ctx.config.hdt_exe.is_file()
+    if not (context.config.hdt_install_dir / "Update.exe").is_file() or not (
+        context.config.hdt_current_exe.is_file() or context.config.hdt_exe.is_file()
     ):
         raise HearthstoneError("HDT installer did not create a complete Velopack installation")
 
     if not had_updater and (profile / "config.xml").is_file():
-        update_hdt_config(ctx, profile / "config.xml", {"CheckForUpdates": "true"})
+        update_hdt_config(context, profile / "config.xml", {"CheckForUpdates": "true"})
 
 
-def configure_hdt_and_logs(ctx: OperationContext, hdt_settings: HdtSettings) -> None:
-    ctx.write_text(ctx.config.hearthstone_data_dir / "log.config", LOG_CONFIG)
-    config_path = ctx.config.hdt_profile_dir / "config.xml"
+def configure_hdt_and_logs(context: OperationContext, hdt_settings: HdtSettings) -> None:
+    context.write_text(context.config.hearthstone_data_dir / "log.config", LOG_CONFIG)
+    config_path = context.config.hdt_profile_dir / "config.xml"
     hide_bg = str(hdt_settings.hide_in_background).lower()
     hide_menu = str(hdt_settings.hide_menu_overlay_in_background).lower()
     card_animations = str(hdt_settings.overlay_card_animations).lower()
     if config_path.exists():
         update_hdt_config(
-            ctx,
+            context,
             config_path,
             {
                 "HideInBackground": hide_bg,
@@ -246,10 +246,10 @@ def configure_hdt_and_logs(ctx: OperationContext, hdt_settings: HdtSettings) -> 
                 "OverlayCardAnimations": card_animations,
                 "OverlayCardAnimationsOpacity": card_animations,
             },
-            tracker_top_floor=hdt_settings.clamp_negative_top,
+            tracker_top_floor=hdt_settings.tracker_top_floor,
         )
     else:
-        updates = str((ctx.config.hdt_install_dir / "Update.exe").is_file()).lower()
+        updates = str((context.config.hdt_install_dir / "Update.exe").is_file()).lower()
         minimal = (
             '<?xml version="1.0" encoding="utf-8"?>\n'
             '<Config xmlns:xsd="http://www.w3.org/2001/XMLSchema" '
@@ -262,18 +262,18 @@ def configure_hdt_and_logs(ctx: OperationContext, hdt_settings: HdtSettings) -> 
             f"  <OverlayCardAnimationsOpacity>{card_animations}</OverlayCardAnimationsOpacity>\n"
             "</Config>\n"
         )
-        ctx.write_text(config_path, minimal)
+        context.write_text(config_path, minimal)
 
 
 def configure_hearthstone_options(
-    ctx: OperationContext, app_config: HearthstoneConfig
+    context: OperationContext, app_config: HearthstoneConfig
 ) -> HearthstoneConfig:
     """Write config.toml when missing, seeding game settings from options.txt, then sync options.txt.
 
     Returns the configuration that is now in effect.
     """
-    toml_path = ctx.config.config_path
-    options_path = ctx.config.hearthstone_data_dir / "options.txt"
+    toml_path = context.config.config_path
+    options_path = context.config.hearthstone_data_dir / "options.txt"
     current_text = ""
     if options_path.is_file():
         try:
@@ -284,10 +284,10 @@ def configure_hearthstone_options(
     if not toml_path.is_file():
         game = GameSettings.from_options_txt(current_text) if current_text else GameSettings()
         app_config = app_config.model_copy(update={"game": game})
-        ctx.write_text(toml_path, app_config.to_toml())
+        context.write_text(toml_path, app_config.to_toml())
 
     updated_text = app_config.game.apply_to_options_txt(current_text)
-    ctx.write_text(options_path, updated_text)
+    context.write_text(options_path, updated_text)
     return app_config
 
 
@@ -300,7 +300,7 @@ def remove_forced_screen_arguments(arguments: str) -> str:
     except ValueError:
         return arguments
 
-    result: list[str] = []
+    remaining: list[str] = []
     index = 0
     while index < len(parts):
         part = parts[index]
@@ -312,16 +312,16 @@ def remove_forced_screen_arguments(arguments: str) -> str:
             index += 2
             continue
 
-        result.append(part)
+        remaining.append(part)
         index += 1
 
-    return " ".join(result)
+    return " ".join(remaining)
 
 
-def configure_battlenet(ctx: OperationContext) -> bool:
-    path = ctx.config.user_dir / "AppData/Roaming/Battle.net/Battle.net.config"
+def configure_battlenet(context: OperationContext) -> bool:
+    path = context.config.user_dir / "AppData/Roaming/Battle.net/Battle.net.config"
     if not path.exists():
-        ctx.announce("Battle.net config not found; skip Battle.net settings")
+        context.announce("Battle.net config not found; skip Battle.net settings")
         return False
 
     config = load_json_object(path)
@@ -340,7 +340,7 @@ def configure_battlenet(ctx: OperationContext) -> bool:
     client["HardwareAcceleration"] = "false"
     arguments = str(hearthstone.get("AdditionalLaunchArguments", ""))
     hearthstone["AdditionalLaunchArguments"] = remove_forced_screen_arguments(arguments).strip()
-    ctx.write_json(path, config)
+    context.write_json(path, config)
 
     return True
 
@@ -362,8 +362,8 @@ def hdt_clr_environment(hdt_settings: HdtSettings) -> dict[str, str]:
     }
 
 
-def write_launcher(ctx: OperationContext, hdt_settings: HdtSettings | None = None) -> None:
-    scale = format(ctx.config.scale, "g")
+def write_launcher(context: OperationContext, hdt_settings: HdtSettings | None = None) -> None:
+    scale = format(context.config.scale, "g")
     clr_env = hdt_clr_environment(hdt_settings or HdtSettings())
     lines = [
         "@echo off",
@@ -376,4 +376,4 @@ def write_launcher(ctx: OperationContext, hdt_settings: HdtSettings | None = Non
         *(f'set "{key}="' for key in clr_env),
         f'start "" "C:\\Program Files (x86)\\Battle.net\\Battle.net.exe" --disable-gpu --disable-gpu-compositing --force-device-scale-factor={scale} %HS_GAME_ARG%',
     ]
-    ctx.write_text(ctx.config.launcher, "\n".join(lines) + "\n")
+    context.write_text(context.config.launcher_path, "\n".join(lines) + "\n")

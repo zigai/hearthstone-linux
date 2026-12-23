@@ -24,7 +24,7 @@ OVERLAY_DBUS_SERVICE = "io.github.hearthstone_linux.Overlay"
 OVERLAY_DBUS_PATH = "/Overlay"
 OVERLAY_DBUS_INTERFACE = "io.github.hearthstone_linux.Overlay"
 
-RELEVANT_CLASS_RE = re.compile(r"steam_app|hearthstone|battle\.net|hdt|wine", re.IGNORECASE)
+OVERLAY_CLASS_PATTERN = re.compile(r"steam_app|hearthstone|battle\.net|hdt|wine", re.IGNORECASE)
 MIN_OVERLAY_WIDTH = 300
 MIN_OVERLAY_HEIGHT = 200
 
@@ -84,7 +84,7 @@ def is_matching_overlay(
     if width < MIN_OVERLAY_WIDTH or height < MIN_OVERLAY_HEIGHT:
         return False
 
-    if not RELEVANT_CLASS_RE.search(wm_class):
+    if not OVERLAY_CLASS_PATTERN.search(wm_class):
         return False
 
     return target_pid is None or window_pid is None or window_pid == target_pid
@@ -179,7 +179,7 @@ class X11OverlayWindows:
         self._display.close()
 
 
-class OverlayHelperService:
+class OverlayInputService:
     """Serves the overlay D-Bus interface until it goes idle or loses its bus name."""
 
     def __init__(
@@ -300,4 +300,4 @@ def serve_overlay_helper(*, idle_timeout_s: float = 30.0) -> None:
             return
 
         with X11OverlayWindows.open() as overlays:
-            OverlayHelperService(connection, overlays, idle_timeout_s=idle_timeout_s).run()
+            OverlayInputService(connection, overlays, idle_timeout_s=idle_timeout_s).run()

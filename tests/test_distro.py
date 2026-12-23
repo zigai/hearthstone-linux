@@ -51,7 +51,9 @@ def test_install_system_packages_debian_runs_apt_and_umu_zipapp(
         lambda name: "/usr/bin/apt-get" if name == "apt-get" else None,
     )
     monkeypatch.setattr(
-        distro.PackageManagerSpec, "is_package_installed", lambda _self, pkg: pkg == "unzip"
+        distro.PackageManagerSpec,
+        "is_package_installed",
+        lambda _self, package: package == "unzip",
     )
     ran: list[list[str]] = []
     monkeypatch.setattr(io.OperationContext, "run", lambda _self, cmd, **_kw: ran.append(cmd))
@@ -59,7 +61,7 @@ def test_install_system_packages_debian_runs_apt_and_umu_zipapp(
     monkeypatch.setattr(
         distro,
         "install_umu_zipapp",
-        lambda _ctx, _http: umu_calls.append(True) or (tmp_path / "umu-run"),
+        lambda _context, _http: umu_calls.append(True) or (tmp_path / "umu-run"),
     )
 
     with io.HttpClient() as http:

@@ -101,32 +101,34 @@ def has_native_dotnet(prefix: Path) -> bool:
     return int(match.group(1), 16) >= 528040
 
 
-def ensure_prefix(ctx: OperationContext, app_config: HearthstoneConfig) -> None:
-    prefix = ctx.config.prefix
+def ensure_prefix(context: OperationContext, app_config: HearthstoneConfig) -> None:
+    prefix = context.config.prefix
     if (prefix / "drive_c").is_dir():
         return
 
-    verb = "would initialize" if ctx.config.dry_run else "initialize"
-    ctx.announce(f"{verb} Wine prefix {prefix}")
-    if ctx.config.dry_run:
+    verb = "would initialize" if context.config.dry_run else "initialize"
+    context.announce(f"{verb} Wine prefix {prefix}")
+    if context.config.dry_run:
         return
 
     prefix.mkdir(parents=True, exist_ok=True)
-    ctx.run([*umu_command(), "wineboot", "-u"], env=proton_environment(ctx.config, app_config))
+    context.run(
+        [*umu_command(), "wineboot", "-u"], env=proton_environment(context.config, app_config)
+    )
     pfx = prefix / "pfx"
     if not pfx.exists():
         pfx.symlink_to(".")
 
 
-def install_dotnet(ctx: OperationContext, app_config: HearthstoneConfig) -> None:
-    if has_native_dotnet(ctx.config.prefix):
-        ctx.announce("native .NET Framework 4.8 already present")
+def install_dotnet(context: OperationContext, app_config: HearthstoneConfig) -> None:
+    if has_native_dotnet(context.config.prefix):
+        context.announce("native .NET Framework 4.8 already present")
         return
 
-    ctx.announce("install native .NET Framework 4.8 and core fonts (this takes a while)")
-    ctx.run(
+    context.announce("install native .NET Framework 4.8 and core fonts (this takes a while)")
+    context.run(
         ["winetricks", "-q", "dotnet48", "corefonts"],
-        env=wine_environment(ctx.config, app_config),
+        env=wine_environment(context.config, app_config),
     )
 
 
@@ -146,7 +148,7 @@ def _expected_unity_display_dwords(game: GameSettings) -> dict[str, int]:
     return dwords
 
 
-def unity_display_registry_drifted(prefix: Path, game: GameSettings) -> bool:
+def has_unity_display_registry_drifted(prefix: Path, game: GameSettings) -> bool:
     """Return whether user.reg's Unity Screenmanager mode or resolution differs from config."""
     registry = prefix / "user.reg"
     if not registry.is_file():
@@ -179,11 +181,11 @@ def unity_display_registry_drifted(prefix: Path, game: GameSettings) -> bool:
     )
 
 
-def configure_scaling(ctx: OperationContext, app_config: HearthstoneConfig) -> None:
-    dpi = round(96 * ctx.config.scale)
-    verb = "would set" if ctx.config.dry_run else "set"
-    ctx.announce(f"{verb} Wine UI scaling to {dpi} DPI ({ctx.config.scale:g}x)")
-    if ctx.config.dry_run:
+def configure_scaling(context: OperationContext, app_config: HearthstoneConfig) -> None:
+    dpi = round(96 * context.config.scale)
+    verb = "would set" if context.config.dry_run else "set"
+    context.announce(f"{verb} Wine UI scaling to {dpi} DPI ({context.config.scale:g}x)")
+    if context.config.dry_run:
         return
 
     game = app_config.game
@@ -214,11 +216,11 @@ def configure_scaling(ctx: OperationContext, app_config: HearthstoneConfig) -> N
         )
 
     sections.append("\n".join(unity_lines))
-    path = ctx.config.prefix / "display.reg"
-    ctx.write_text(path, "\n\n".join(sections) + "\n")
-    ctx.run(
+    path = context.config.prefix / "display.reg"
+    context.write_text(path, "\n\n".join(sections) + "\n")
+    context.run(
         [*umu_command(), "regedit", "/S", str(path)],
-        env=proton_environment(ctx.config, app_config),
+        env=proton_environment(context.config, app_config),
     )
 
 
@@ -258,7 +260,7 @@ def systemd_display_environment() -> dict[str, str]:
         return {}
 
     try:
-        result = subprocess.run(
+        process = subprocess.run(
             [systemctl, "--user", "show-environment"],
             capture_output=True,
             text=True,
@@ -268,13 +270,13 @@ def systemd_display_environment() -> dict[str, str]:
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return {}
 
-    if result.returncode:
+    if process.returncode:
         return {}
 
     keys = {"DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"}
     return {
         key: value
-        for line in result.stdout.splitlines()
+        for line in process.stdout.splitlines()
         for key, separator, value in [line.partition("=")]
         if separator and key in keys
     }

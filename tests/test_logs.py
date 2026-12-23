@@ -17,7 +17,7 @@ from hearthstone.logview import LogRenderer, color_enabled, format_relative, saf
 NOW = datetime(2026, 3, 15, 12, 0, 0, tzinfo=UTC)
 
 
-class FakeTTY(io.StringIO):
+class FakeTty(io.StringIO):
     def isatty(self) -> bool:
         return True
 
@@ -38,8 +38,8 @@ def run_cli(prefix: Path, *args: str, capsys: pytest.CaptureFixture[str]) -> tup
     code = 0
     try:
         cli.main(["--prefix", str(prefix), "--config", str(prefix.parent / "config.toml"), *args])
-    except SystemExit as exited:
-        code = exited.code if isinstance(exited.code, int) else 1
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else 1
 
     captured = capsys.readouterr()
     return code, captured.out, captured.err
@@ -100,7 +100,7 @@ def test_component_filters_include_and_exclude(
 
     _, only, _ = run_cli(prefix, "logs", "-c", "hdt,battlenet", capsys=capsys)
     _, spaced, _ = run_cli(prefix, "logs", "-c", "hdt", "hearthstone", capsys=capsys)
-    _, excluded, _ = run_cli(prefix, "logs", "--exclude-component", "hdt", capsys=capsys)
+    _, excluded, _ = run_cli(prefix, "logs", "--exclude-components", "hdt", capsys=capsys)
 
     assert sorted(only.splitlines()) == ["battlenet: from battlenet", "hdt: from hdt"]
     assert sorted(spaced.splitlines()) == ["hdt: from hdt", "hearthstone: from hearthstone"]
@@ -309,7 +309,7 @@ def test_clear_does_not_create_missing_files(
     ],
 )
 def test_confirm_clear_prompts_on_interactive_stdin(answer: str, confirmed: bool) -> None:
-    stdin = FakeTTY(answer)
+    stdin = FakeTty(answer)
     stderr = io.StringIO()
 
     result = logs.confirm_clear(
@@ -341,7 +341,7 @@ def test_confirm_clear_prompts_on_interactive_stdin(answer: str, confirmed: bool
         ["-c", ""],
         ["-c", "hdt,"],
         ["-c", "bogus"],
-        ["--exclude-component", ""],
+        ["--exclude-components", ""],
         ["--yes"],
         ["path", "-w"],
         ["path", "-c", "hdt"],
@@ -602,15 +602,15 @@ def test_relative_times_follow_the_wall_clock() -> None:
 
 
 def test_color_enabled_honours_environment_and_tty(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert color_enabled(FakeTTY())
+    assert color_enabled(FakeTty())
     assert not color_enabled(io.StringIO())
 
     monkeypatch.setenv("CLICOLOR_FORCE", "1")
     assert color_enabled(io.StringIO())
 
     monkeypatch.setenv("NO_COLOR", "1")
-    assert not color_enabled(FakeTTY())
+    assert not color_enabled(FakeTty())
 
     monkeypatch.delenv("NO_COLOR")
     monkeypatch.setenv("TERM", "dumb")
-    assert not color_enabled(FakeTTY())
+    assert not color_enabled(FakeTty())

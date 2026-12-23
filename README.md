@@ -79,7 +79,7 @@ hide_in_background = true
 hide_menu_overlay_in_background = true
 overlay_card_animations = false
 max_worker_threads = 32
-clamp_negative_top = 0
+tracker_top_floor = 0
 ```
 Commented lines are optional overrides.
 

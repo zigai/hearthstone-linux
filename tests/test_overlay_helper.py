@@ -20,8 +20,8 @@ class RecordingOverlays:
         return False
 
 
-def make_service(overlays: RecordingOverlays) -> overlay_helper.OverlayHelperService:
-    return overlay_helper.OverlayHelperService(
+def build_service(overlays: RecordingOverlays) -> overlay_helper.OverlayInputService:
+    return overlay_helper.OverlayInputService(
         connection=None,  # type: ignore[arg-type]
         overlays=overlays,
         idle_timeout_s=30.0,
@@ -39,7 +39,7 @@ def call(interface: str, member: str, signature: str | None = None, body: tuple 
 
 def test_set_input_enabled_forwards_state_and_pid() -> None:
     overlays = RecordingOverlays(updated=2)
-    reply = make_service(overlays).handle_method_call(
+    reply = build_service(overlays).handle_method_call(
         call(overlay_helper.OVERLAY_DBUS_INTERFACE, "SetInputEnabled", "bs", (False, "4242"))
     )
     assert overlays.calls == [(False, 4242)]
@@ -57,7 +57,7 @@ def test_set_input_enabled_forwards_state_and_pid() -> None:
 )
 def test_set_input_enabled_rejects_wrong_arguments(signature: str, body: tuple) -> None:
     overlays = RecordingOverlays()
-    reply = make_service(overlays).handle_method_call(
+    reply = build_service(overlays).handle_method_call(
         call(overlay_helper.OVERLAY_DBUS_INTERFACE, "SetInputEnabled", signature, body)
     )
     assert overlays.calls == []
@@ -66,7 +66,7 @@ def test_set_input_enabled_rejects_wrong_arguments(signature: str, body: tuple) 
 
 
 def test_unknown_method_gets_error_reply() -> None:
-    reply = make_service(RecordingOverlays()).handle_method_call(
+    reply = build_service(RecordingOverlays()).handle_method_call(
         call(overlay_helper.OVERLAY_DBUS_INTERFACE, "Explode")
     )
     assert reply is not None
@@ -76,7 +76,7 @@ def test_unknown_method_gets_error_reply() -> None:
 
 
 def test_ping_and_introspect_are_answered() -> None:
-    service = make_service(RecordingOverlays())
+    service = build_service(RecordingOverlays())
     ping = service.handle_method_call(call("org.freedesktop.DBus.Peer", "Ping"))
     introspect = service.handle_method_call(
         call("org.freedesktop.DBus.Introspectable", "Introspect")

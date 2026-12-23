@@ -70,8 +70,8 @@ class OperationContext:
         check: bool = True,
     ) -> subprocess.CompletedProcess[str] | None:
         printable = " ".join(repr(part) if " " in part else part for part in command)
-        prefix = "would run: " if self.config.dry_run else "run: "
-        self.announce(prefix + printable)
+        label = "would run: " if self.config.dry_run else "run: "
+        self.announce(label + printable)
         if self.config.dry_run:
             return None
 
@@ -161,13 +161,13 @@ class HttpClient:
     def __init__(
         self,
         *,
-        timeout: float = 30.0,
+        timeout_s: float = 30.0,
         transport: httpx2.BaseTransport | None = None,
     ) -> None:
         self._client = httpx2.Client(
             headers={"User-Agent": f"hearthstone-linux/{APP_VERSION}"},
             follow_redirects=True,
-            timeout=timeout,
+            timeout=timeout_s,
             transport=transport,
         )
 
@@ -315,8 +315,8 @@ class IniFile:
     def load(cls, path: Path) -> IniFile:
         return cls(path, path.read_text(encoding="utf-8") if path.exists() else "")
 
-    def save(self, ctx: OperationContext) -> None:
-        ctx.write_text(self.path, self._text)
+    def save(self, context: OperationContext) -> None:
+        context.write_text(self.path, self._text)
 
     def section(self, name: str) -> dict[str, str]:
         parser = CasePreservingConfigParser(interpolation=None, strict=False)

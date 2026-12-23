@@ -41,7 +41,7 @@ def build_service(
     return HearthstoneService(install_config, app_config.model_copy(update={"runtime": runtime}))
 
 
-class HearthstoneCLI:
+class HearthstoneCli:
     """Install, configure, and launch Hearthstone and HDT on Linux with UMU/Proton."""
 
     def __init__(
@@ -177,8 +177,8 @@ class HearthstoneCLI:
         lines=Param(short="-n", metavar="count", default_text="50"),
         show_all=Param(long="--all", short="-a"),
         level=Param(short="-l"),
-        component=Param(short="-c", metavar="name"),
-        exclude_component=Param(long="--exclude-component", short=False, metavar="name"),
+        components=Param(short="-c", metavar="name"),
+        exclude_components=Param(short=False, metavar="name"),
         since=Param(short="-s", metavar="time"),
         until=Param(short=False, metavar="time"),
         grep=Param(short="-g", metavar="regex"),
@@ -196,8 +196,8 @@ class HearthstoneCLI:
         lines: int | None = None,
         show_all: bool = False,
         level: Literal["trace", "debug", "info", "warn", "warning", "error"] | None = None,
-        component: list[str] | None = None,
-        exclude_component: list[str] | None = None,
+        components: list[str] | None = None,
+        exclude_components: list[str] | None = None,
         since: str | None = None,
         until: str | None = None,
         grep: str | None = None,
@@ -218,8 +218,8 @@ class HearthstoneCLI:
             lines: Most recent lines to display (0 for none, max 100000).
             show_all: Display all retained log lines without limit.
             level: Minimum log level.
-            component: Include only these components (battlenet, hearthstone, hdt, all); space- or comma-separated.
-            exclude_component: Exclude these components; space- or comma-separated.
+            components: Include only these components (battlenet, hearthstone, hdt, all); space- or comma-separated.
+            exclude_components: Exclude these components; space- or comma-separated.
             since: Records at or after a duration (15m, 2h, 1d, 1w2d3h), today, yesterday, or timestamp.
             until: Records at or before a duration, today, yesterday, or timestamp.
             grep: Match records against a regular expression.
@@ -232,16 +232,16 @@ class HearthstoneCLI:
             pretty: Pretty-print --json output.
             yes: Skip the confirmation prompt for clear.
         """
-        components = ",".join(component) if component else None
-        excluded = ",".join(exclude_component) if exclude_component else None
+        component_filter = ",".join(components) if components else None
+        exclude_filter = ",".join(exclude_components) if exclude_components else None
         if action is None:
             options = logs.parse_view_options(
                 watch=watch,
                 lines=lines,
                 show_all=show_all,
                 level=level,
-                component=components,
-                exclude_component=excluded,
+                component=component_filter,
+                exclude_component=exclude_filter,
                 since=since,
                 until=until,
                 grep=grep,
@@ -267,7 +267,7 @@ class HearthstoneCLI:
             "--lines": lines is not None,
             "--all": show_all,
             "--level": level is not None,
-            "--exclude-component": bool(exclude_component),
+            "--exclude-components": bool(exclude_components),
             "--since": since is not None,
             "--until": until is not None,
             "--grep": grep is not None,
@@ -278,13 +278,15 @@ class HearthstoneCLI:
             "--no-wrap": no_wrap,
         }
         if action == "path":
-            logs.reject_flags("logs path", {**shared, "--component": bool(component), "--yes": yes})
+            logs.reject_flags(
+                "logs path", {**shared, "--components": bool(components), "--yes": yes}
+            )
             store = logs.LogStore(self._build_service().config.log_dir)
             logs.print_log_paths(store, sys.stdout, json_output=json_output, pretty=pretty)
             return
 
         logs.reject_flags("logs clear", shared)
-        selected = logs.parse_components(components) or logs.LOG_COMPONENTS
+        selected = logs.parse_components(component_filter) or logs.LOG_COMPONENTS
         store = logs.LogStore(self._build_service().config.log_dir)
         if not logs.confirm_clear(
             selected,
@@ -298,13 +300,13 @@ class HearthstoneCLI:
         store.clear(selected)
         logs.report_cleared(store, selected, sys.stdout, json_output=json_output, pretty=pretty)
 
-    def overlay_helper(self, *, idle_timeout: float = 30.0) -> None:
+    def overlay_helper(self, *, idle_timeout_s: float = 30.0) -> None:
         """Run the D-Bus X11 input-shape helper for unmanaged HDT overlays.
 
         Args:
-            idle_timeout: Exit after this many idle seconds when no overlay window is present (0 disables).
+            idle_timeout_s: Exit after this many idle seconds when no overlay window is present (0 disables).
         """
-        overlay_helper.serve_overlay_helper(idle_timeout_s=idle_timeout)
+        overlay_helper.serve_overlay_helper(idle_timeout_s=idle_timeout_s)
 
     def _build_service(
         self,
@@ -329,7 +331,7 @@ class HearthstoneCLI:
         )
 
 
-def make_cli(*, sys_exit_enabled: bool = True) -> Interfacy:
+def build_cli(*, sys_exit_enabled: bool = True) -> Interfacy:
     return Interfacy(
         program_name="hearthstone",
         description="Install, configure, and launch Hearthstone and HDT on Linux with UMU/Proton.",
@@ -345,7 +347,7 @@ def make_cli(*, sys_exit_enabled: bool = True) -> Interfacy:
 
 
 def main(argv: list[str] | None = None) -> None:
-    make_cli().run(HearthstoneCLI, args=argv)
+    build_cli().run(HearthstoneCli, args=argv)
 
 
 if __name__ == "__main__":

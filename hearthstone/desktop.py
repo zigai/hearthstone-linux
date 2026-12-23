@@ -58,36 +58,38 @@ def render_overlay_script(primary_display: str | None, *, start_maximized: bool 
         '"__PRIMARY_DISPLAY__"': json.dumps(target),
         "__START_MAXIMIZED__": "true" if start_maximized else "false",
     }
-    return re.sub("|".join(map(re.escape, replacements)), lambda m: replacements[m.group()], template)
+    return re.sub(
+        "|".join(map(re.escape, replacements)), lambda m: replacements[m.group()], template
+    )
 
 
 def cli_executable() -> str:
     return shutil.which("hearthstone") or "hearthstone"
 
 
-def configure_desktop(ctx: OperationContext) -> None:
+def configure_desktop(context: OperationContext) -> None:
     data_root = xdg_data_root()
     icons = data_root / "hearthstone/icons"
     hicolor = data_root / "icons/hicolor/256x256/apps"
     applications = data_root / "applications"
     entries = (
-        ("battlenet", "Battle.net", "battlenet", ctx.config.battle_net_exe, "130"),
+        ("battlenet", "Battle.net", "battlenet", context.config.battlenet_exe, "130"),
         (
             "hearthstone",
             "Hearthstone",
             "hearthstone",
-            ctx.config.hearthstone_dir / "Hearthstone.exe",
+            context.config.hearthstone_dir / "Hearthstone.exe",
             "103",
         ),
         (
             "hearthstone-deck-tracker",
             "Hearthstone Deck Tracker",
             "hdt",
-            ctx.config.hdt_exe,
+            context.config.hdt_exe,
             "32512",
         ),
     )
-    executable_cmd = cli_executable()
+    executable_command = cli_executable()
     wrestool = shutil.which("wrestool")
     icotool = shutil.which("icotool")
     for identifier, name, app, executable, resource in entries:
@@ -95,17 +97,17 @@ def configure_desktop(ctx: OperationContext) -> None:
         png_path = icons / f"{identifier}.png"
         hicolor_png = hicolor / f"{identifier}.png"
 
-        if wrestool and executable.exists() and not ctx.config.dry_run:
-            result = subprocess.run(
+        if wrestool and executable.exists() and not context.config.dry_run:
+            process = subprocess.run(
                 [wrestool, "-x", "-t14", f"--name={resource}", str(executable)],
                 capture_output=True,
                 check=False,
             )
-            if result.returncode == 0 and result.stdout:
+            if process.returncode == 0 and process.stdout:
                 icons.mkdir(parents=True, exist_ok=True)
-                ico_path.write_bytes(result.stdout)
+                ico_path.write_bytes(process.stdout)
 
-        if ico_path.is_file() and not ctx.config.dry_run:
+        if ico_path.is_file() and not context.config.dry_run:
             if icotool:
                 subprocess.run(
                     [icotool, "-x", "--width=256", "-o", str(png_path), str(ico_path)],
@@ -119,8 +121,8 @@ def configure_desktop(ctx: OperationContext) -> None:
 
         icon_target = png_path if png_path.exists() else (ico_path if ico_path.exists() else None)
         icon_value = str(icon_target) if icon_target else "applications-games"
-        command = f'"{executable_cmd}" launch --app {app} --prefix "{ctx.config.prefix}"'
-        ctx.write_text(
+        command = f'"{executable_command}" launch --app {app} --prefix "{context.config.prefix}"'
+        context.write_text(
             applications / f"{identifier}.desktop",
             f"""[Desktop Entry]
 Type=Application
@@ -134,19 +136,19 @@ StartupNotify=false
         )
 
     if shutil.which("kbuildsycoca6"):
-        ctx.run(["kbuildsycoca6", "--noincremental"], check=False)
+        context.run(["kbuildsycoca6", "--noincremental"], check=False)
 
     if shutil.which("update-desktop-database"):
-        ctx.run(["update-desktop-database", str(applications)], check=False)
+        context.run(["update-desktop-database", str(applications)], check=False)
 
     if shutil.which("gtk-update-icon-cache") and (data_root / "icons/hicolor").is_dir():
-        ctx.run(
+        context.run(
             ["gtk-update-icon-cache", "-q", "-t", str(data_root / "icons/hicolor")], check=False
         )
 
 
 def configure_kde(
-    ctx: OperationContext,
+    context: OperationContext,
     app_config: HearthstoneConfig,
     *,
     reload_desktop: bool,
@@ -154,8 +156,8 @@ def configure_kde(
     data_root = xdg_data_root()
     config_root = xdg_config_root()
     script_root = data_root / "kwin/scripts" / KWIN_SCRIPT_ID
-    ctx.write_json(script_root / "metadata.json", KWIN_METADATA)
-    ctx.write_text(
+    context.write_json(script_root / "metadata.json", KWIN_METADATA)
+    context.write_text(
         script_root / "contents/code/main.js",
         render_overlay_script(
             app_config.desktop.primary_display,
@@ -163,10 +165,10 @@ def configure_kde(
             and not app_config.game.graphics_fullscreen,
         ),
     )
-    ctx.write_text(dbus_service_path(), render_dbus_service(cli_executable()))
+    context.write_text(dbus_service_path(), render_dbus_service(cli_executable()))
     kwinrc = IniFile.load(config_root / "kwinrc")
     kwinrc.update_section("Plugins", {f"{KWIN_SCRIPT_ID}Enabled": "true"})
-    kwinrc.save(ctx)
+    kwinrc.save(context)
 
     rules = IniFile.load(config_root / "kwinrulesrc")
     rule_names = [
@@ -177,12 +179,12 @@ def configure_kde(
     ]
     existing_general = rules.section("General")
     raw_order = existing_general.get("Order") or existing_general.get("rules", "")
-    names = [name for name in raw_order.split(",") if name]
+    ordered_rules = [name for name in raw_order.split(",") if name]
     for name in rule_names:
-        if name not in names:
-            names.append(name)
+        if name not in ordered_rules:
+            ordered_rules.append(name)
 
-    rules.update_section("General", {"Order": ",".join(names)})
+    rules.update_section("General", {"Order": ",".join(ordered_rules)})
     rules.update_section(
         rule_names[0],
         {
@@ -219,10 +221,10 @@ def configure_kde(
 
         rules.update_section(rule, rule_values)
 
-    rules.save(ctx)
+    rules.save(context)
 
     if shutil.which("qdbus6"):
-        ctx.run(
+        context.run(
             [
                 "qdbus6",
                 "org.freedesktop.DBus",
@@ -231,9 +233,9 @@ def configure_kde(
             ],
             check=False,
         )
-        ctx.run(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"], check=False)
+        context.run(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"], check=False)
         script_path = script_root / "contents/code/main.js"
-        ctx.run(
+        context.run(
             [
                 "qdbus6",
                 "org.kde.KWin",
@@ -243,7 +245,7 @@ def configure_kde(
             ],
             check=False,
         )
-        ctx.run(
+        context.run(
             [
                 "qdbus6",
                 "org.kde.KWin",
@@ -254,14 +256,16 @@ def configure_kde(
             ],
             check=False,
         )
-        ctx.run(
+        context.run(
             ["qdbus6", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.start"],
             check=False,
         )
 
     if reload_desktop:
         if shutil.which("qdbus6"):
-            ctx.run(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"], check=False)
+            context.run(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"], check=False)
 
         if shutil.which("systemctl"):
-            ctx.run(["systemctl", "--user", "restart", "plasma-plasmashell.service"], check=False)
+            context.run(
+                ["systemctl", "--user", "restart", "plasma-plasmashell.service"], check=False
+            )

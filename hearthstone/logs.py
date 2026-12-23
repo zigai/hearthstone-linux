@@ -602,7 +602,7 @@ def _read_history(
             lines = _read_file_lines(path)
 
         for line in lines:
-            record = _make_record(component, line)
+            record = _parse_raw_record(component, line)
             if record is not None:
                 yield record
 
@@ -617,7 +617,7 @@ def _follow(
     try:
         while True:
             for tail in tails:
-                records = (_make_record(tail.component, line) for line in tail.poll())
+                records = (_parse_raw_record(tail.component, line) for line in tail.poll())
                 _write_records(
                     out,
                     (
@@ -662,7 +662,7 @@ def _all_today(records: Iterable[LogRecord], renderer: LogRenderer) -> bool:
     return bool(dates) and all(day == today for day in dates)
 
 
-def _make_record(component: LaunchApp, raw: str) -> LogRecord | None:
+def _parse_raw_record(component: LaunchApp, raw: str) -> LogRecord | None:
     # A writer that keeps its offset after `logs clear` leaves a NUL-filled hole before new text.
     line = raw.rstrip("\r").lstrip("\x00")
     if not line.strip():

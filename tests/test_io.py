@@ -40,14 +40,14 @@ def test_release_with_malformed_assets_is_rejected() -> None:
 
 
 def test_run_reports_failed_and_missing_commands(install_config: settings.InstallConfig) -> None:
-    ctx = io.OperationContext(install_config)
+    context = io.OperationContext(install_config)
     with pytest.raises(ExternalCommandError, match="exited with status 1") as failed:
-        ctx.run(["false"])
+        context.run(["false"])
 
     assert failed.value.returncode == 1
 
     with pytest.raises(ExternalCommandError, match="command not found") as missing:
-        ctx.run(["hearthstone-linux-test-missing-binary"])
+        context.run(["hearthstone-linux-test-missing-binary"])
 
     assert missing.value.returncode is None
 
@@ -81,7 +81,7 @@ def test_failed_atomic_write_leaves_original_and_no_temporary_file(
         io.OperationContext(install_config).write_text(target, "new", backup=False)
 
     assert target.read_text() == "old"
-    assert [p.name for p in tmp_path.iterdir()] == ["settings.txt"]
+    assert [path.name for path in tmp_path.iterdir()] == ["settings.txt"]
 
 
 def test_backup_is_retried_after_failed_copy(
@@ -89,7 +89,7 @@ def test_backup_is_retried_after_failed_copy(
 ) -> None:
     source = tmp_path / "game.cfg"
     source.write_text("original")
-    ctx = io.OperationContext(install_config)
+    context = io.OperationContext(install_config)
     real_copy2 = io.shutil.copy2
 
     def fail_copy(*_args: object, **_kwargs: object) -> None:
@@ -97,13 +97,13 @@ def test_backup_is_retried_after_failed_copy(
 
     monkeypatch.setattr(io.shutil, "copy2", fail_copy)
     with pytest.raises(OSError, match="disk full"):
-        ctx.backup(source)
+        context.backup(source)
 
     monkeypatch.setattr(io.shutil, "copy2", real_copy2)
-    ctx.backup(source)
+    context.backup(source)
 
-    assert ctx.backup_root is not None
-    assert [p.read_text() for p in ctx.backup_root.iterdir()] == ["original"]
+    assert context.backup_root is not None
+    assert [path.read_text() for path in context.backup_root.iterdir()] == ["original"]
 
 
 def test_update_section_terminates_last_line_before_appending() -> None:

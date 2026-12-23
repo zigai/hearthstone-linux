@@ -10,8 +10,8 @@ from hearthstone import cli, service, settings
 def test_cli_merges_toml_config_with_flag_overrides(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cfg_path = tmp_path / "config.toml"
-    cfg_path.write_text(
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
         f"""
 [runtime]
 prefix = "{tmp_path / "from-toml"}"
@@ -29,14 +29,14 @@ windows_user = "custom"
         lambda self, app: captured.append((self.config, app)),
     )
 
-    cli.make_cli(sys_exit_enabled=False).run(
-        cli.HearthstoneCLI,
+    cli.build_cli(sys_exit_enabled=False).run(
+        cli.HearthstoneCli,
         args=[
             "launch",
             "--app",
             "hdt",
             "--config",
-            str(cfg_path),
+            str(config_path),
             "--prefix",
             str(override_prefix),
         ],
@@ -53,8 +53,8 @@ windows_user = "custom"
 def test_cli_reports_invalid_override_as_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    with pytest.raises(SystemExit) as exited:
+    with pytest.raises(SystemExit) as e:
         cli.main(["--config", str(tmp_path / "missing.toml"), "--scale", "9", "verify"])
 
-    assert exited.value.code == 1
+    assert e.value.code == 1
     assert "invalid runtime option: scale" in capsys.readouterr().err

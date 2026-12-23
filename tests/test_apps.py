@@ -37,15 +37,15 @@ def test_install_hdt_runs_velopack_installer_and_enables_updates(
 
     monkeypatch.setattr(io.OperationContext, "run", fake_run)
 
-    ctx = io.OperationContext(install_config)
+    context = io.OperationContext(install_config)
     with installer_http() as http:
         apps.install_hdt(
-            ctx, http, "https://example.invalid/HDT-Installer.exe", settings.HearthstoneConfig()
+            context, http, "https://example.invalid/HDT-Installer.exe", settings.HearthstoneConfig()
         )
 
     assert install_config.hdt_current_exe.read_bytes() == b"new-hdt"
     assert "<CheckForUpdates>true</CheckForUpdates>" in profile.read_text()
-    assert ctx.backup_root is not None
+    assert context.backup_root is not None
 
 
 def test_install_hdt_fails_when_velopack_payload_is_incomplete(
@@ -134,7 +134,7 @@ def test_configure_hdt_respects_hdt_settings(install_config: settings.InstallCon
     )
     apps.configure_hdt_and_logs(
         io.OperationContext(install_config),
-        settings.HdtSettings(clamp_negative_top=150),
+        settings.HdtSettings(tracker_top_floor=150),
     )
     result = profile.read_text()
     assert "<HideInBackground>true</HideInBackground>" in result
@@ -196,16 +196,16 @@ def test_update_hdt_config_rejects_foreign_root_and_leaves_matching_file_untouch
     tmp_path: Path, install_config: settings.InstallConfig
 ) -> None:
     path = tmp_path / "config.xml"
-    ctx = io.OperationContext(install_config)
+    context = io.OperationContext(install_config)
     path.write_text("<Other />", encoding="utf-8")
     with pytest.raises(HearthstoneError, match="no Config root element"):
-        apps.update_hdt_config(ctx, path, {"A": "1"})
+        apps.update_hdt_config(context, path, {"A": "1"})
 
     original = "<Config><A>1</A><TrackerWindowTop>5</TrackerWindowTop></Config>"
     path.write_text(original, encoding="utf-8")
-    apps.update_hdt_config(ctx, path, {"A": "1"}, tracker_top_floor=100)
+    apps.update_hdt_config(context, path, {"A": "1"}, tracker_top_floor=100)
     assert path.read_text(encoding="utf-8") == original
-    assert ctx.backup_root is None
+    assert context.backup_root is None
 
 
 def test_write_launcher_scopes_clr_limits_to_hdt_with_hex_worker_count(
@@ -215,7 +215,7 @@ def test_write_launcher_scopes_clr_limits_to_hdt_with_hex_worker_count(
         io.OperationContext(install_config),
         settings.HdtSettings(max_worker_threads=16),
     )
-    lines = install_config.launcher.read_text().splitlines()
+    lines = install_config.launcher_path.read_text().splitlines()
     hdt_line = next(i for i, line in enumerate(lines) if "HearthstoneDeckTracker.exe" in line)
     bnet_line = next(i for i, line in enumerate(lines) if "Battle.net.exe" in line)
 
@@ -236,7 +236,7 @@ def test_write_launcher_omits_clr_limits_when_disabled(
         io.OperationContext(install_config),
         settings.HdtSettings(max_worker_threads=None),
     )
-    text = install_config.launcher.read_text()
+    text = install_config.launcher_path.read_text()
     assert "COMPlus_" not in text
 
 

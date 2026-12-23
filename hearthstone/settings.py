@@ -240,45 +240,45 @@ class GameSettings(BaseModel):
         parsed_lines = current_text.splitlines()
         existing_keys: dict[str, int] = {}
 
-        for idx, line in enumerate(parsed_lines):
+        for index, line in enumerate(parsed_lines):
             if "=" in line:
                 key, _ = line.split("=", 1)
-                existing_keys[key.strip().lower()] = idx
+                existing_keys[key.strip().lower()] = index
 
-        for key, val in self.to_options_map().items():
-            line_str = f"{key}={val}"
+        for key, value in self.to_options_map().items():
+            entry = f"{key}={value}"
             if key.lower() in existing_keys:
-                parsed_lines[existing_keys[key.lower()]] = line_str
+                parsed_lines[existing_keys[key.lower()]] = entry
             else:
-                parsed_lines.append(line_str)
+                parsed_lines.append(entry)
 
         return "\n".join(parsed_lines) + "\n"
 
     @classmethod
     def from_options_txt(cls, text: str) -> GameSettings:
         """Import recognized options.txt values, dropping any this model would reject."""
-        data: dict[str, object] = {}
+        parsed_fields: dict[str, object] = {}
         for line in text.splitlines():
             if "=" not in line:
                 continue
 
-            raw_key, raw_val = line.split("=", 1)
+            raw_key, raw_value = line.split("=", 1)
             entry = OPTIONS_TXT_FIELDS.get(raw_key.strip().lower())
             if entry is None:
                 continue
 
             field_name, parse = entry
-            value = parse(raw_val.strip())
+            value = parse(raw_value.strip())
             if value is not None:
-                data[field_name] = value
+                parsed_fields[field_name] = value
 
         try:
-            return cls.model_validate(data)
+            return cls.model_validate(parsed_fields)
         except ValidationError as e:
             rejected = {error["loc"][0] for error in e.errors() if error["loc"]}
 
         return cls.model_validate(
-            {key: value for key, value in data.items() if key not in rejected}
+            {key: value for key, value in parsed_fields.items() if key not in rejected}
         )
 
 
@@ -322,7 +322,7 @@ class HdtSettings(BaseModel):
         le=64,
         description="Cap HDT's .NET Framework ThreadPool worker threads and disable CLR spin-waiting under Wine (null disables).",
     )
-    clamp_negative_top: int | None = Field(
+    tracker_top_floor: int | None = Field(
         default=0,
         ge=0,
         description="Replace negative TrackerWindowTop values with this Y coordinate (null disables).",
@@ -358,9 +358,9 @@ class HearthstoneConfig(BaseModel):
         document = tomlkit.document()
         dumped = self.model_dump(mode="python", exclude_none=True)
         for section_name in ("runtime", "game", "desktop", "hdt"):
-            section_data = dumped.get(section_name, {})
+            section_values = dumped.get(section_name, {})
             table = tomlkit.table()
-            for key, value in section_data.items():
+            for key, value in section_values.items():
                 table[key] = _to_toml_value(value)
 
             document[section_name] = table
@@ -425,7 +425,7 @@ class InstallConfig:
     yes: bool
 
     @property
-    def battle_net_exe(self) -> Path:
+    def battlenet_exe(self) -> Path:
         return self.drive_c / "Program Files (x86)/Battle.net/Battle.net.exe"
 
     @property
@@ -461,7 +461,7 @@ class InstallConfig:
         return self.drive_c / "Program Files (x86)/Hearthstone"
 
     @property
-    def launcher(self) -> Path:
+    def launcher_path(self) -> Path:
         return self.prefix / "launch-battlenet-and-hdt.bat"
 
     @property
@@ -502,8 +502,8 @@ def resolve_install_config(
 def describe_validation_error(error: ValidationError) -> str:
     """Name each rejected field and the reason, without echoing rejected values."""
     return "; ".join(
-        f"{'.'.join(str(part) for part in item['loc']) or 'config'}: {item['msg']}"
-        for item in error.errors(include_input=False, include_url=False)
+        f"{'.'.join(str(part) for part in error_detail['loc']) or 'config'}: {error_detail['msg']}"
+        for error_detail in error.errors(include_input=False, include_url=False)
     )
 
 
