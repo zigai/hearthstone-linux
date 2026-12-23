@@ -5,6 +5,7 @@ import re
 import shlex
 import tempfile
 from pathlib import Path
+from xml.etree import ElementTree
 
 from defusedxml import DefusedXmlException
 from defusedxml import ElementTree as SafeElementTree
@@ -148,30 +149,44 @@ def update_hdt_config(
     """Set top-level HDT config.xml elements, adding missing ones, and clamp a negative tracker top."""
     try:
         text = path.read_text(encoding="utf-8")
-        SafeElementTree.fromstring(text)
+        parser = SafeElementTree.DefusedXMLParser(
+            target=ElementTree.TreeBuilder(insert_comments=True)
+        )
+        parser.feed(text)
+        root = parser.close()
     except (OSError, SafeElementTree.ParseError, DefusedXmlException) as e:
         raise HearthstoneError(f"cannot parse HDT configuration {path}: {e}") from e
 
-    updated = text
-    for name, value in values.items():
-        pattern = re.compile(rf"(<{re.escape(name)}>).*?(</{re.escape(name)}>)")
-        updated, count = pattern.subn(rf"\g<1>{value}\g<2>", updated, count=1)
-        if count == 0:
-            closing = updated.rfind("</Config>")
-            if closing < 0:
-                raise HearthstoneError(f"HDT configuration has no closing Config element: {path}")
+    if root.tag != "Config":
+        raise HearthstoneError(f"HDT configuration has no Config root element: {path}")
 
-            updated = updated[:closing] + f"  <{name}>{value}</{name}>\n" + updated[closing:]
+    changed = False
+    for name, value in values.items():
+        child = root.find(name)
+        if child is None:
+            child = ElementTree.SubElement(root, name)
+            if len(root) > 1:
+                previous = root[-2]
+                child.tail = previous.tail
+                if root.text and root.text.isspace():
+                    previous.tail = root.text
+
+        if child.text != value:
+            child.text = value
+            changed = True
 
     if tracker_top_floor is not None:
-        updated = re.sub(
-            r"(<TrackerWindowTop>)-\d+(</TrackerWindowTop>)",
-            rf"\g<1>{tracker_top_floor}\g<2>",
-            updated,
-            count=1,
-        )
+        top = root.find("TrackerWindowTop")
+        if top is not None and top.text is not None and re.fullmatch(r"-\d+", top.text.strip()):
+            top.text = str(tracker_top_floor)
+            changed = True
 
-    ctx.write_text(path, updated)
+    if not changed:
+        return
+
+    declaration = re.match(r"\s*<\?xml.*?\?>", text, re.DOTALL)
+    prefix = declaration.group(0).lstrip() + "\n" if declaration else ""
+    ctx.write_text(path, prefix + ElementTree.tostring(root, encoding="unicode"))
 
 
 def install_hdt(

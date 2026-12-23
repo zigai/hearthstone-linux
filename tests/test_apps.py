@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import tarfile
 from pathlib import Path
+from xml.etree import ElementTree
 
 import httpx2
 import pytest
@@ -143,6 +144,68 @@ def test_configure_hdt_respects_hdt_settings(install_config: settings.InstallCon
     assert "<TrackerWindowLeft>2262</TrackerWindowLeft>" in result
     assert "<TrackerWindowTop>150</TrackerWindowTop>" in result
     assert "<OverlayPlayerScaling>135</OverlayPlayerScaling>" in result
+
+
+def test_update_hdt_config_edits_real_top_level_elements_only(
+    tmp_path: Path, install_config: settings.InstallConfig
+) -> None:
+    path = tmp_path / "config.xml"
+    path.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        "<Config>\n"
+        "  <!-- <HideInBackground>false</HideInBackground> -->\n"
+        "  <Nested><HideInBackground>nested</HideInBackground></Nested>\n"
+        "  <HideInBackground>\n    false\n  </HideInBackground>\n"
+        "  <Empty />\n"
+        "</Config>\n",
+        encoding="utf-8",
+    )
+
+    apps.update_hdt_config(
+        io.OperationContext(install_config),
+        path,
+        {"HideInBackground": "a&b <\\1> \\g<1>", "Empty": "x", "Added": "1"},
+    )
+
+    result = path.read_text(encoding="utf-8")
+    root = ElementTree.fromstring(result)
+    assert result.startswith('<?xml version="1.0" encoding="utf-8"?>\n<Config>')
+    assert "<!-- <HideInBackground>false</HideInBackground> -->" in result
+    assert [child.tag for child in root] == ["Nested", "HideInBackground", "Empty", "Added"]
+    assert root.findtext("HideInBackground") == "a&b <\\1> \\g<1>"
+    assert root.findtext("Nested/HideInBackground") == "nested"
+    assert root.findtext("Empty") == "x"
+    assert root.findtext("Added") == "1"
+    assert "  <Added>1</Added>\n</Config>" in result
+
+
+def test_update_hdt_config_populates_self_closing_root(
+    tmp_path: Path, install_config: settings.InstallConfig
+) -> None:
+    path = tmp_path / "config.xml"
+    path.write_text("<Config />", encoding="utf-8")
+
+    apps.update_hdt_config(io.OperationContext(install_config), path, {"CheckForUpdates": "true"})
+
+    assert ElementTree.fromstring(path.read_text(encoding="utf-8")).findtext("CheckForUpdates") == (
+        "true"
+    )
+
+
+def test_update_hdt_config_rejects_foreign_root_and_leaves_matching_file_untouched(
+    tmp_path: Path, install_config: settings.InstallConfig
+) -> None:
+    path = tmp_path / "config.xml"
+    ctx = io.OperationContext(install_config)
+    path.write_text("<Other />", encoding="utf-8")
+    with pytest.raises(HearthstoneError, match="no Config root element"):
+        apps.update_hdt_config(ctx, path, {"A": "1"})
+
+    original = "<Config><A>1</A><TrackerWindowTop>5</TrackerWindowTop></Config>"
+    path.write_text(original, encoding="utf-8")
+    apps.update_hdt_config(ctx, path, {"A": "1"}, tracker_top_floor=100)
+    assert path.read_text(encoding="utf-8") == original
+    assert ctx.backup_root is None
 
 
 def test_write_launcher_scopes_clr_limits_to_hdt_with_hex_worker_count(
