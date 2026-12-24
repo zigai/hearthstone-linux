@@ -3,9 +3,10 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import shutil
 import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
-from xml.etree import ElementTree
 
 from defusedxml import DefusedXmlException
 from defusedxml import ElementTree as SafeElementTree
@@ -99,13 +100,33 @@ def install_proton(context: OperationContext, http: HttpClient) -> Path:
         context.announce(f"download {archive_url}")
         http.download(archive_url, archive)
         http.download(checksum_url, checksum)
-        expected = checksum.read_text(encoding="utf-8").split()[0].lower()
+        checksum_parts = checksum.read_text(encoding="utf-8").split()
+        if not checksum_parts:
+            raise HearthstoneError(f"empty SHA-512 checksum file: {checksum.name}")
+
+        expected = checksum_parts[0].lower()
         actual = sha512(archive)
         if actual != expected:
             raise HearthstoneError("GE-Proton SHA-512 checksum mismatch")
 
         config.compatibility_tools.mkdir(parents=True, exist_ok=True)
-        safe_extract_tar(archive, config.compatibility_tools)
+        with tempfile.TemporaryDirectory(
+            prefix=".hearthstone-linux-proton-", dir=config.compatibility_tools
+        ) as stage_name:
+            stage_dir = Path(stage_name)
+            safe_extract_tar(archive, stage_dir)
+            extracted = resolve_proton_dir(stage_dir, config.proton_version)
+            if not (extracted / "proton").is_file():
+                raise HearthstoneError(f"archive did not create {config.proton_dir}")
+
+            destination = config.compatibility_tools / extracted.name
+            if destination.exists() or destination.is_symlink():
+                if destination.is_dir() and not destination.is_symlink():
+                    shutil.rmtree(destination)
+                else:
+                    destination.unlink()
+
+            extracted.replace(destination)
 
     proton_dir = resolve_proton_dir(config.compatibility_tools, config.proton_version)
     if not (proton_dir / "proton").is_file():
@@ -139,19 +160,10 @@ def install_battlenet(
         )
 
 
-def update_hdt_config(
-    context: OperationContext,
-    path: Path,
-    values: dict[str, str],
-    *,
-    tracker_top_floor: int | None = None,
-) -> None:
-    """Set top-level HDT config.xml elements, adding missing ones, and clamp a negative tracker top."""
+def _load_hdt_config_xml(path: Path) -> tuple[str, ET.Element]:
     try:
-        text = path.read_text(encoding="utf-8")
-        parser = SafeElementTree.DefusedXMLParser(
-            target=ElementTree.TreeBuilder(insert_comments=True)
-        )
+        text = path.read_text(encoding="utf-8-sig")
+        parser = SafeElementTree.DefusedXMLParser(target=ET.TreeBuilder(insert_comments=True))
         parser.feed(text)
         root = parser.close()
     except (OSError, SafeElementTree.ParseError, DefusedXmlException) as e:
@@ -160,11 +172,23 @@ def update_hdt_config(
     if root.tag != "Config":
         raise HearthstoneError(f"HDT configuration has no Config root element: {path}")
 
+    return text, root
+
+
+def update_hdt_config(
+    context: OperationContext,
+    path: Path,
+    values: dict[str, str],
+    *,
+    tracker_top_floor: int | None = None,
+) -> None:
+    """Set top-level HDT config.xml elements, adding missing ones, and clamp a negative tracker top."""
+    text, root = _load_hdt_config_xml(path)
     changed = False
     for name, value in values.items():
         child = root.find(name)
         if child is None:
-            child = ElementTree.SubElement(root, name)
+            child = ET.SubElement(root, name)
             if len(root) > 1:
                 previous = root[-2]
                 child.tail = previous.tail
@@ -186,7 +210,7 @@ def update_hdt_config(
 
     declaration = re.match(r"\s*<\?xml.*?\?>", text, re.DOTALL)
     xml_declaration = declaration.group(0).lstrip() + "\n" if declaration else ""
-    context.write_text(path, xml_declaration + ElementTree.tostring(root, encoding="unicode"))
+    context.write_text(path, xml_declaration + ET.tostring(root, encoding="unicode"))
 
 
 def install_hdt(

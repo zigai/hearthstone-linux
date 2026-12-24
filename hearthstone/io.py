@@ -52,13 +52,24 @@ class OperationContext:
 
         digest = hashlib.sha256(str(real_path).encode()).hexdigest()[:10]
         target = self.backup_root / f"{path.name}.{digest}"
-        if not target.exists():
-            if path.is_dir() and not path.is_symlink():
-                shutil.copytree(path, target, symlinks=True)
-            elif path.is_symlink():
-                target.symlink_to(path.readlink())
-            else:
-                shutil.copy2(path, target)
+        if not target.exists() and not target.is_symlink():
+            staging = self.backup_root / f".{target.name}.{uuid.uuid4().hex}.tmp"
+            try:
+                if path.is_dir() and not path.is_symlink():
+                    shutil.copytree(path, staging, symlinks=True)
+                elif path.is_symlink():
+                    staging.symlink_to(path.readlink())
+                else:
+                    shutil.copy2(path, staging)
+
+                staging.replace(target)
+            except BaseException:
+                if staging.is_dir() and not staging.is_symlink():
+                    shutil.rmtree(staging, ignore_errors=True)
+                else:
+                    staging.unlink(missing_ok=True)
+
+                raise
 
         self.backed_up_paths.add(real_path)
 
@@ -219,20 +230,27 @@ class HttpClient:
                 not sys.stderr.isatty() if show_progress is None else not show_progress
             )
             destination.parent.mkdir(parents=True, exist_ok=True)
-            with (
-                destination.open("wb") as output,
-                tqdm(
-                    total=total,
-                    unit="B",
-                    unit_scale=True,
-                    unit_divisor=1024,
-                    desc=destination.name,
-                    disable=disable_progress,
-                ) as progress,
-            ):
-                for chunk in response.iter_bytes(chunk_size=1024 * 1024):
-                    output.write(chunk)
-                    progress.update(len(chunk))
+            temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
+            try:
+                with (
+                    temporary.open("wb") as output,
+                    tqdm(
+                        total=total,
+                        unit="B",
+                        unit_scale=True,
+                        unit_divisor=1024,
+                        desc=destination.name,
+                        disable=disable_progress,
+                    ) as progress,
+                ):
+                    for chunk in response.iter_bytes(chunk_size=1024 * 1024):
+                        output.write(chunk)
+                        progress.update(len(chunk))
+
+                temporary.replace(destination)
+            except BaseException:
+                temporary.unlink(missing_ok=True)
+                raise
 
 
 def sha512(path: Path) -> str:
@@ -253,14 +271,51 @@ class CasePreservingConfigParser(configparser.ConfigParser):
         return optionstr
 
 
+def _ini_section_ranges(lines: list[str], header: str) -> list[tuple[int, int]]:
+    ranges: list[tuple[int, int]] = []
+    index = 0
+    while index < len(lines):
+        if lines[index].rstrip("\r\n") != header:
+            index += 1
+            continue
+
+        start = index
+        end = next(
+            (
+                pos
+                for pos in range(start + 1, len(lines))
+                if lines[pos].startswith("[") and lines[pos].rstrip("\r\n").endswith("]")
+            ),
+            len(lines),
+        )
+        ranges.append((start, end))
+        index = end
+
+    return ranges
+
+
+def _collect_section_key_positions(
+    lines: list[str], section_ranges: list[tuple[int, int]], keys: set[str]
+) -> dict[str, list[int]]:
+    positions: dict[str, list[int]] = {}
+    for start, end in section_ranges:
+        for pos in range(start + 1, end):
+            raw = lines[pos].rstrip("\r\n")
+            if "=" not in raw:
+                continue
+
+            key = raw.split("=", 1)[0].strip()
+            if key in keys:
+                positions.setdefault(key, []).append(pos)
+
+    return positions
+
+
 def replace_ini_section_values(text: str, section: str, values: dict[str, str]) -> str:
     lines = text.splitlines(keepends=True)
     header = f"[{section}]"
-    start = next(
-        (index for index, line in enumerate(lines) if line.rstrip("\r\n") == header),
-        None,
-    )
-    if start is None:
+    section_ranges = _ini_section_ranges(lines, header)
+    if not section_ranges:
         prefix = text
         if prefix and not prefix.endswith("\n"):
             prefix += "\n"
@@ -271,27 +326,21 @@ def replace_ini_section_values(text: str, section: str, values: dict[str, str]) 
         body = "".join(f"{key}={value}\n" for key, value in values.items())
         return f"{prefix}{header}\n{body}"
 
-    end = next(
-        (
-            index
-            for index in range(start + 1, len(lines))
-            if lines[index].startswith("[") and lines[index].rstrip("\r\n").endswith("]")
-        ),
-        len(lines),
-    )
     remaining = dict(values)
-    for index in range(start + 1, end):
-        raw = lines[index].rstrip("\r\n")
-        if "=" not in raw:
-            continue
+    removed_indices: set[int] = set()
+    for key, positions in _collect_section_key_positions(
+        lines, section_ranges, set(values)
+    ).items():
+        last_pos = positions[-1]
+        newline = "\r\n" if lines[last_pos].endswith("\r\n") else "\n"
+        lines[last_pos] = f"{key}={remaining.pop(key)}{newline}"
+        removed_indices.update(positions[:-1])
 
-        key = raw.split("=", 1)[0].strip()
-        if key in remaining:
-            newline = "\r\n" if lines[index].endswith("\r\n") else "\n"
-            lines[index] = f"{key}={remaining.pop(key)}{newline}"
-
-    insertion = end
-    while insertion > start + 1 and not lines[insertion - 1].strip():
+    last_start, last_end = section_ranges[-1]
+    insertion = last_end
+    while insertion > last_start + 1 and (
+        (insertion - 1) in removed_indices or not lines[insertion - 1].strip()
+    ):
         insertion -= 1
 
     if remaining:
@@ -300,6 +349,12 @@ def replace_ini_section_values(text: str, section: str, values: dict[str, str]) 
             lines[insertion - 1] += newline
 
         lines[insertion:insertion] = [f"{key}={value}{newline}" for key, value in remaining.items()]
+        removed_indices = {
+            pos + len(remaining) if pos >= insertion else pos for pos in removed_indices
+        }
+
+    if removed_indices:
+        lines = [line for pos, line in enumerate(lines) if pos not in removed_indices]
 
     return "".join(lines)
 

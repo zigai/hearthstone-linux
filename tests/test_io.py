@@ -134,3 +134,60 @@ def test_update_section_replaces_key_with_spaces_around_equals() -> None:
     updated = io.replace_ini_section_values(text, "Plugins", {"Foo": "baz"})
 
     assert updated == "[Plugins]\nFoo=baz\nOther=1\n"
+
+
+def test_update_section_overrides_duplicate_sections_and_keys() -> None:
+    ini = io.IniFile(Path("kwinrc"), "[Plugins]\nA=old\n[Plugins]\nA=0\n")
+
+    ini.update_section("Plugins", {"A": "1"})
+
+    assert ini.section("Plugins") == {"A": "1"}
+
+
+def test_backup_directory_partial_failure_retry_produces_complete_backup(
+    tmp_path: Path, install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "profile"
+    source.mkdir()
+    (source / "a.txt").write_text("alpha", encoding="utf-8")
+    (source / "b.txt").write_text("beta", encoding="utf-8")
+    context = io.OperationContext(install_config)
+    real_copytree = io.shutil.copytree
+
+    def partial_copytree(_src: Path, dst: Path, **_kwargs: object) -> Path:
+        Path(dst).mkdir(parents=True, exist_ok=True)
+        (Path(dst) / "a.txt").write_text("alpha", encoding="utf-8")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(io.shutil, "copytree", partial_copytree)
+    with pytest.raises(OSError, match="disk full"):
+        context.backup(source)
+
+    monkeypatch.setattr(io.shutil, "copytree", real_copytree)
+    context.backup(source)
+
+    assert context.backup_root is not None
+    entries = list(context.backup_root.iterdir())
+    assert len(entries) == 1
+    assert (entries[0] / "a.txt").read_text(encoding="utf-8") == "alpha"
+    assert (entries[0] / "b.txt").read_text(encoding="utf-8") == "beta"
+
+
+def test_http_download_failure_preserves_existing_destination(tmp_path: Path) -> None:
+    class FailingStream(httpx2.SyncByteStream):
+        def __iter__(self):
+            yield b"partial"
+            raise httpx2.ReadError("connection reset")
+
+    transport = httpx2.MockTransport(lambda _request: httpx2.Response(200, stream=FailingStream()))
+    destination = tmp_path / "artifact.bin"
+    destination.write_bytes(b"existing")
+
+    with (
+        io.HttpClient(transport=transport) as http,
+        pytest.raises(HearthstoneError, match="failed to download"),
+    ):
+        http.download("https://example.invalid/artifact.bin", destination, show_progress=False)
+
+    assert destination.read_bytes() == b"existing"
+    assert [path.name for path in tmp_path.iterdir()] == ["artifact.bin"]

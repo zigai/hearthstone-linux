@@ -277,3 +277,24 @@ def test_configure_desktop_uses_xdg_data_dir(
     desktop.configure_desktop(io.OperationContext(install_config))
     entry = (tmp_path / "data/applications/hearthstone.desktop").read_text()
     assert 'Exec="/home/test/.local/bin/hearthstone" launch --app hearthstone' in entry
+
+
+def test_configure_desktop_escapes_exec_special_characters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setattr(desktop, "cli_executable", lambda: "/home/test/.local/bin/hearthstone")
+    monkeypatch.setattr(io.OperationContext, "run", lambda *args, **kwargs: None)
+    prefix = tmp_path / "Games 100% $HOME"
+    config = settings.resolve_install_config(
+        settings.RuntimeSettings(
+            prefix=prefix, compatibility_tools=tmp_path / "compatibilitytools.d"
+        ),
+        config_path=tmp_path / "config/config.toml",
+        yes=True,
+    )
+
+    desktop.configure_desktop(io.OperationContext(config))
+    entry = (tmp_path / "data/applications/hearthstone.desktop").read_text(encoding="utf-8")
+    exec_line = next(line for line in entry.splitlines() if line.startswith("Exec="))
+    assert "Games 100%% \\\\$HOME" in exec_line

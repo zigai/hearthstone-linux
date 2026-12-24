@@ -420,3 +420,54 @@ def test_disabled_kde_does_not_warn_as_stale_when_running(
     HearthstoneService(install_config, config).launch("hearthstone")
     assert applied == []
     assert "config.toml changed" not in capsys.readouterr().out
+
+
+def test_configure_partial_failure_saves_completed_sections_so_revert_repairs_disk(
+    install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_launch_sync_hooks(install_config, monkeypatch)
+    monkeypatch.setattr(service, "find_running_windows_programs", list)
+    monkeypatch.setattr(service, "configure_desktop", lambda _context: None)
+    monkeypatch.setattr(service, "write_launcher", service.write_launcher)
+
+    from hearthstone import apps
+
+    monkeypatch.setattr(service, "write_launcher", apps.write_launcher)
+
+    base = settings.HearthstoneConfig(runtime=settings.RuntimeSettings(scale=1.0))
+    base_cfg = settings.resolve_install_config(
+        base.runtime.model_copy(
+            update={
+                "prefix": install_config.prefix,
+                "compatibility_tools": install_config.compatibility_tools,
+            }
+        ),
+        config_path=install_config.config_path,
+        yes=True,
+    )
+    HearthstoneService(base_cfg, base).configure(skip_kde=False)
+    assert "--force-device-scale-factor=1 " in base_cfg.launcher_path.read_text(encoding="utf-8")
+
+    def fail_scaling(
+        _context: service.OperationContext, _config: settings.HearthstoneConfig
+    ) -> None:
+        raise RuntimeError("regedit failed")
+
+    monkeypatch.setattr(service, "configure_scaling", fail_scaling)
+    bumped = settings.HearthstoneConfig(runtime=settings.RuntimeSettings(scale=1.5))
+    bumped_cfg = settings.resolve_install_config(
+        bumped.runtime.model_copy(
+            update={
+                "prefix": install_config.prefix,
+                "compatibility_tools": install_config.compatibility_tools,
+            }
+        ),
+        config_path=install_config.config_path,
+        yes=True,
+    )
+    with pytest.raises(RuntimeError, match="regedit failed"):
+        HearthstoneService(bumped_cfg, bumped).configure(skip_kde=False)
+
+    monkeypatch.setattr(service, "configure_scaling", lambda _context, _config: None)
+    HearthstoneService(base_cfg, base).launch("hearthstone")
+    assert "--force-device-scale-factor=1 " in base_cfg.launcher_path.read_text(encoding="utf-8")

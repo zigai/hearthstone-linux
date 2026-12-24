@@ -200,14 +200,34 @@ def _hardwrap(token: str, width: int) -> list[str]:
     pieces: list[str] = []
     current = ""
     current_width = 0
-    for char in token:
+    active_style = ""
+    index = 0
+    length = len(token)
+    while index < length:
+        if token[index] == "\x1b":
+            end = token.find("m", index + 1)
+            if end != -1:
+                escape = token[index : end + 1]
+                active_style = "" if escape == _RESET else escape
+                current += escape
+                index = end + 1
+                continue
+
+        char = token[index]
+        index += 1
         char_width = _visible_width(char)
-        if current and current_width + char_width > width:
+        if current_width > 0 and current_width + char_width > width:
+            if active_style:
+                current += _RESET
+
             pieces.append(current)
-            current, current_width = "", 0
+            current = active_style
+            current_width = 0
 
         current += char
         current_width += char_width
 
-    pieces.append(current)
-    return pieces
+    if current:
+        pieces.append(current)
+
+    return pieces or [""]

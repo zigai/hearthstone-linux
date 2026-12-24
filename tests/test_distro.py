@@ -128,8 +128,13 @@ def test_failed_umu_zipapp_install_leaves_original_and_no_temporary_file(
     destination.parent.mkdir()
     destination.write_bytes(b"old")
 
-    def fail_replace(_self: Path, _target: Path) -> Path:
-        raise OSError("replace failed")
+    real_replace = Path.replace
+
+    def fail_replace(self: Path, target: Path) -> Path:
+        if target == destination:
+            raise OSError("replace failed")
+
+        return real_replace(self, target)
 
     monkeypatch.setattr(Path, "replace", fail_replace)
     with (

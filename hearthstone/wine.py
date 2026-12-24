@@ -89,16 +89,20 @@ def has_native_dotnet(prefix: Path) -> bool:
     except OSError:
         return False
 
-    match = re.search(
-        r"\[Software\\\\(?:Wow6432Node\\\\)?Microsoft\\\\NET Framework Setup\\\\NDP\\\\v4\\\\Full\][^\[]*"
-        r'"Release"=dword:([0-9a-fA-F]+)',
+    for section in re.finditer(
+        r"^\[Software\\\\(?:Wow6432Node\\\\)?Microsoft\\\\NET Framework Setup\\\\NDP\\\\v4\\\\Full\][^\n]*\n(.*?)(?=^\[|\Z)",
         text,
-        re.IGNORECASE,
-    )
-    if not match:
-        return False
+        re.IGNORECASE | re.MULTILINE | re.DOTALL,
+    ):
+        match = re.search(
+            r'^"Release"=dword:([0-9a-fA-F]+)\s*$',
+            section.group(1),
+            re.IGNORECASE | re.MULTILINE,
+        )
+        if match and int(match.group(1), 16) >= 528040:
+            return True
 
-    return int(match.group(1), 16) >= 528040
+    return False
 
 
 def ensure_prefix(context: OperationContext, app_config: HearthstoneConfig) -> None:

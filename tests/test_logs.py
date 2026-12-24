@@ -465,6 +465,22 @@ def test_poll_keeps_lines_written_just_before_rotation(
     tail.close()
 
 
+def test_poll_flushes_unterminated_line_before_rotation(prefix: Path) -> None:
+    store = logs.LogStore(prefix / "logs")
+    active = write_log(prefix, "hdt.log", "first\n")
+    tail = logs.TailedLog("hdt", active)
+    assert tail.read_existing(keep_partial=True) == ["first"]
+
+    with active.open("a", encoding="utf-8") as handle:
+        handle.write("unterminated-final")
+
+    store.prepare_launch_log("hdt")
+    active.write_text("fresh\n", encoding="utf-8")
+
+    assert tail.poll() == ["unterminated-final", "fresh"]
+    tail.close()
+
+
 def test_watch_prints_only_new_lines_across_append_truncate_and_rotation(
     prefix: Path,
 ) -> None:
@@ -573,6 +589,14 @@ def test_renderer_hardwraps_unbreakable_words() -> None:
 
     assert all(len(part) <= 20 for part in line.splitlines())
     assert "".join(line.split()).replace("c:", "", 1) == "x" * 50
+
+
+def test_renderer_hardwrap_preserves_ansi_sequences_on_narrow_width() -> None:
+    rendered = LogRenderer(color=True, width=5).render(
+        component="battlenet", message="", record_time=None, level=None
+    )
+
+    assert rendered == "\x1b[1;2mbattl\x1b[0m\n\x1b[1;2menet:\x1b[0m"
 
 
 def test_control_characters_and_escapes_are_neutralised() -> None:

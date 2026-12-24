@@ -336,23 +336,37 @@ class HearthstoneService:
                 return [str(config.launcher_path)]
 
     def _apply_configuration(self, *, skip_kde: bool, reload_desktop: bool) -> None:
-        self._app_config = configure_hearthstone_options(self._context, self._app_config)
-        battlenet_configured = configure_battlenet(self._context)
-        configure_hdt_and_logs(self._context, self._app_config.hdt)
-        write_launcher(self._context, self._app_config.hdt)
-        configure_scaling(self._context, self._app_config)
-        configure_desktop(self._context)
-        kde_applied = self._apply_kde_section(skip_kde=skip_kde, reload_desktop=reload_desktop)
+        applied = load_config_state(self.config.config_state_path)
+        updated = dict(applied)
+        try:
+            self._app_config = configure_hearthstone_options(self._context, self._app_config)
+            desired = config_section_hashes(self.config, self._app_config)
+            updated["game_options"] = desired["game_options"]
 
-        state = config_section_hashes(self.config, self._app_config)
-        if not battlenet_configured:
-            state.pop("battlenet", None)
+            if configure_battlenet(self._context):
+                updated["battlenet"] = desired["battlenet"]
+            else:
+                updated.pop("battlenet", None)
 
-        if not kde_applied:
-            state.pop("kde", None)
+            configure_hdt_and_logs(self._context, self._app_config.hdt)
+            updated["hdt"] = desired["hdt"]
 
-        save_config_state(self._context, state)
-        self._announce_backups()
+            write_launcher(self._context, self._app_config.hdt)
+            updated["launcher"] = desired["launcher"]
+
+            configure_scaling(self._context, self._app_config)
+            updated["scaling"] = desired["scaling"]
+
+            configure_desktop(self._context)
+            if self._apply_kde_section(skip_kde=skip_kde, reload_desktop=reload_desktop):
+                updated["kde"] = desired["kde"]
+            else:
+                updated.pop("kde", None)
+        finally:
+            if updated != applied:
+                save_config_state(self._context, updated)
+
+            self._announce_backups()
 
     def _sync_changed_configuration(self) -> None:
         config = self.config

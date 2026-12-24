@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import json
 import tarfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
-from xml.etree import ElementTree
 
 import httpx2
 import pytest
@@ -168,7 +168,7 @@ def test_update_hdt_config_edits_real_top_level_elements_only(
     )
 
     result = path.read_text(encoding="utf-8")
-    root = ElementTree.fromstring(result)
+    root = ET.fromstring(result)
     assert result.startswith('<?xml version="1.0" encoding="utf-8"?>\n<Config>')
     assert "<!-- <HideInBackground>false</HideInBackground> -->" in result
     assert [child.tag for child in root] == ["Nested", "HideInBackground", "Empty", "Added"]
@@ -187,9 +187,7 @@ def test_update_hdt_config_populates_self_closing_root(
 
     apps.update_hdt_config(io.OperationContext(install_config), path, {"CheckForUpdates": "true"})
 
-    assert ElementTree.fromstring(path.read_text(encoding="utf-8")).findtext("CheckForUpdates") == (
-        "true"
-    )
+    assert ET.fromstring(path.read_text(encoding="utf-8")).findtext("CheckForUpdates") == ("true")
 
 
 def test_update_hdt_config_rejects_foreign_root_and_leaves_matching_file_untouched(
@@ -351,3 +349,72 @@ def test_remove_forced_screen_arguments_quote_safe() -> None:
         == '-flag "keep -screen-width 100 inside quotes"'
     )
     assert fn("-screen-fullscreen 1") == "-screen-fullscreen 1"
+
+
+def test_update_hdt_config_preserves_xml_declaration_with_utf8_bom(
+    tmp_path: Path, install_config: settings.InstallConfig
+) -> None:
+    path = tmp_path / "config.xml"
+    path.write_bytes(
+        '\ufeff<?xml version="1.0" encoding="utf-8"?>\n'
+        "<Config><HideInBackground>false</HideInBackground></Config>\n".encode()
+    )
+
+    apps.update_hdt_config(io.OperationContext(install_config), path, {"HideInBackground": "true"})
+
+    result = path.read_text(encoding="utf-8")
+    assert result.startswith('<?xml version="1.0" encoding="utf-8"?>\n<Config>')
+    assert ET.fromstring(result).findtext("HideInBackground") == "true"
+
+
+def test_proton_install_stages_extraction_and_rejects_empty_checksum(
+    tmp_path: Path, install_config: settings.InstallConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    native_name = f"{install_config.proton_version}-{apps.os.uname().machine}"
+    release = {
+        "assets": [
+            {
+                "name": f"{native_name}.tar.gz",
+                "browser_download_url": f"https://dl.example/{native_name}.tar.gz",
+            },
+            {
+                "name": f"{native_name}.sha512sum",
+                "browser_download_url": f"https://dl.example/{native_name}.sha512sum",
+            },
+        ]
+    }
+    checksum_body = b"  \n"
+    archive_body = b"archive"
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "api.github.com":
+            return httpx2.Response(200, json=release)
+
+        if request.url.path.endswith(".sha512sum"):
+            return httpx2.Response(200, content=checksum_body)
+
+        return httpx2.Response(200, content=archive_body)
+
+    with (
+        io.HttpClient(transport=httpx2.MockTransport(handler)) as http,
+        pytest.raises(HearthstoneError, match="empty SHA-512 checksum"),
+    ):
+        apps.install_proton(io.OperationContext(install_config), http)
+
+    archive_file = tmp_path / f"{native_name}.tar.gz"
+    archive_file.write_bytes(archive_body)
+    checksum_body = f"{io.sha512(archive_file)}  {archive_file.name}\n".encode()
+
+    def half_extract(_archive: Path, destination: Path) -> None:
+        (destination / native_name).mkdir(parents=True, exist_ok=True)
+        (destination / native_name / "proton").write_text("partial", encoding="utf-8")
+        raise OSError("ENOSPC")
+
+    monkeypatch.setattr(apps, "safe_extract_tar", half_extract)
+    with (
+        io.HttpClient(transport=httpx2.MockTransport(handler)) as http,
+        pytest.raises(OSError, match="ENOSPC"),
+    ):
+        apps.install_proton(io.OperationContext(install_config), http)
+
+    assert not (install_config.compatibility_tools / native_name).exists()

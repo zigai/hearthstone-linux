@@ -86,6 +86,7 @@ def test_has_native_dotnet_scopes_to_ndp_v4_full(install_config: settings.Instal
 
     reg.write_text(
         "[Software\\\\Microsoft\\\\NET Framework Setup\\\\NDP\\\\v4\\\\Full]\n"
+        '"InstallPath"="C:\\\\Windows\\\\[x86]\\\\NET"\n'
         '"Release"=dword:00080eb1\n'
     )
     assert wine.has_native_dotnet(install_config.prefix)

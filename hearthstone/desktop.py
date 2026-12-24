@@ -67,6 +67,18 @@ def cli_executable() -> str:
     return shutil.which("hearthstone") or "hearthstone"
 
 
+def _quote_desktop_exec_arg(value: str) -> str:
+    quoted = (
+        value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("`", "\\`")
+        .replace("$", "\\$")
+        .replace("%", "%%")
+    )
+    escaped = quoted.replace("\\", "\\\\")
+    return f'"{escaped}"'
+
+
 def configure_desktop(context: OperationContext) -> None:
     data_root = xdg_data_root()
     icons = data_root / "hearthstone/icons"
@@ -121,7 +133,10 @@ def configure_desktop(context: OperationContext) -> None:
 
         icon_target = png_path if png_path.exists() else (ico_path if ico_path.exists() else None)
         icon_value = str(icon_target) if icon_target else "applications-games"
-        command = f'"{executable_command}" launch --app {app} --prefix "{context.config.prefix}"'
+        command = (
+            f"{_quote_desktop_exec_arg(executable_command)} launch --app {app} "
+            f"--prefix {_quote_desktop_exec_arg(str(context.config.prefix))}"
+        )
         context.write_text(
             applications / f"{identifier}.desktop",
             f"""[Desktop Entry]

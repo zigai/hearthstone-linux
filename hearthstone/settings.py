@@ -237,28 +237,38 @@ class GameSettings(BaseModel):
         return mapping
 
     def apply_to_options_txt(self, current_text: str) -> str:
-        parsed_lines = current_text.splitlines()
-        existing_keys: dict[str, int] = {}
+        parsed_lines = current_text.lstrip("\ufeff").splitlines()
+        options_map = self.to_options_map()
+        target_keys = {key.lower() for key in options_map}
+        replaced: set[str] = set()
+        updated_lines: list[str] = []
 
-        for index, line in enumerate(parsed_lines):
+        for line in parsed_lines:
             if "=" in line:
                 key, _ = line.split("=", 1)
-                existing_keys[key.strip().lower()] = index
+                normalized = key.strip().lower()
+                if normalized in target_keys:
+                    if normalized in replaced:
+                        continue
 
-        for key, value in self.to_options_map().items():
-            entry = f"{key}={value}"
-            if key.lower() in existing_keys:
-                parsed_lines[existing_keys[key.lower()]] = entry
-            else:
-                parsed_lines.append(entry)
+                    canonical_key = next(k for k in options_map if k.lower() == normalized)
+                    updated_lines.append(f"{canonical_key}={options_map[canonical_key]}")
+                    replaced.add(normalized)
+                    continue
 
-        return "\n".join(parsed_lines) + "\n"
+            updated_lines.append(line)
+
+        for key, value in options_map.items():
+            if key.lower() not in replaced:
+                updated_lines.append(f"{key}={value}")
+
+        return "\n".join(updated_lines) + "\n"
 
     @classmethod
     def from_options_txt(cls, text: str) -> GameSettings:
         """Import recognized options.txt values, dropping any this model would reject."""
         parsed_fields: dict[str, object] = {}
-        for line in text.splitlines():
+        for line in text.lstrip("\ufeff").splitlines():
             if "=" not in line:
                 continue
 
@@ -320,15 +330,26 @@ class HdtSettings(BaseModel):
         default=32,
         ge=2,
         le=64,
-        description="Cap HDT's .NET Framework ThreadPool worker threads and disable CLR spin-waiting under Wine (null disables).",
+        description="Cap HDT's .NET Framework ThreadPool worker threads and disable CLR spin-waiting under Wine (false disables).",
     )
     tracker_top_floor: int | None = Field(
         default=0,
         ge=0,
-        description="Replace negative TrackerWindowTop values with this Y coordinate (null disables).",
+        description="Replace negative TrackerWindowTop values with this Y coordinate (false disables).",
     )
 
     model_config = ConfigDict(extra="forbid")
+
+    @field_validator("max_worker_threads", "tracker_top_floor", mode="before")
+    @classmethod
+    def parse_disabled_setting(cls, value: object) -> object:
+        if value is False:
+            return None
+
+        if value is True:
+            raise ValueError("expected an integer or false to disable")
+
+        return value
 
 
 def _to_toml_value(value: object) -> object:
@@ -362,6 +383,13 @@ class HearthstoneConfig(BaseModel):
             table = tomlkit.table()
             for key, value in section_values.items():
                 table[key] = _to_toml_value(value)
+
+            if section_name == "hdt":
+                if self.hdt.max_worker_threads is None:
+                    table["max_worker_threads"] = False
+
+                if self.hdt.tracker_top_floor is None:
+                    table["tracker_top_floor"] = False
 
             document[section_name] = table
 

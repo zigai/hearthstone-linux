@@ -287,6 +287,24 @@ def parse_duration(value: str) -> timedelta | None:
     return total
 
 
+def _parse_local_or_clock(text: str, *, day: date, utc: bool) -> datetime | None:
+    for layout in _LOCAL_LAYOUTS:
+        try:
+            return _attach_zone(datetime.strptime(text, layout), utc=utc)  # noqa: DTZ007
+        except ValueError:
+            continue
+
+    for layout in _CLOCK_LAYOUTS:
+        try:
+            clock = datetime.strptime(text, layout).time()  # noqa: DTZ007
+        except ValueError:
+            continue
+
+        return _attach_zone(datetime.combine(day, clock), utc=utc)
+
+    return None
+
+
 def parse_time_filter(value: str, *, now: datetime, utc: bool) -> datetime:
     """Resolve a --since/--until value to an aware datetime in the display timezone."""
     text = value.strip()
@@ -310,19 +328,9 @@ def parse_time_filter(value: str, *, now: datetime, utc: bool) -> datetime:
         except ValueError:
             raise _invalid_time_filter() from None
 
-    for layout in _LOCAL_LAYOUTS:
-        try:
-            return _attach_zone(datetime.strptime(text, layout), utc=utc)  # noqa: DTZ007
-        except ValueError:
-            continue
-
-    for layout in _CLOCK_LAYOUTS:
-        try:
-            clock = datetime.strptime(text, layout).time()  # noqa: DTZ007
-        except ValueError:
-            continue
-
-        return _attach_zone(datetime.combine(display_now.date(), clock), utc=utc)
+    parsed = _parse_local_or_clock(text, day=display_now.date(), utc=utc)
+    if parsed is not None:
+        return parsed
 
     raise _invalid_time_filter()
 
@@ -536,6 +544,10 @@ class TailedLog:
         identity = _file_identity(self.path)
         if identity is not None and identity != self._identity:
             lines.extend(self._read_complete())
+            if self._partial:
+                lines.append(_decode(self._partial))
+                self._partial = b""
+
             self.close()
             lines.extend(self.read_existing(keep_partial=True))
 
@@ -551,6 +563,9 @@ class TailedLog:
         self._partial = b""
 
     def _open(self) -> bool:
+        if self._handle is not None:
+            self.close()
+
         handle = _open_regular(self.path)
         if handle is None:
             return False
@@ -589,7 +604,7 @@ def _read_history(
     for tail in tails:
         for path, owner in ((store.previous_path(tail.component), None), (tail.path, tail)):
             try:
-                modified = path.stat().st_mtime_ns
+                modified = path.lstat().st_mtime_ns
             except FileNotFoundError:
                 continue
 
