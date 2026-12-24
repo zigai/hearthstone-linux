@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from jeepney import DBusAddress, HeaderFields, Message, MessageType, new_method_call
+from jeepney import DBusAddress, HeaderFields, Message, MessageType, new_method_call, new_signal
 from Xlib import X
 
 from hearthstone import overlay_helper
@@ -118,3 +118,45 @@ def test_overlay_window_matching() -> None:
     assert overlay_helper.is_matching_overlay(**{**base, "wm_class": "xembedsniproxy"}) is False
     assert overlay_helper.is_matching_overlay(**{**base, "wm_class": ""}) is False
     assert overlay_helper.is_matching_overlay(**{**base, "target_pid": 9999}) is False
+
+
+def test_unrelated_dbus_signals_do_not_starve_idle_timeout() -> None:
+    now = 0.0
+    unrelated = new_signal(
+        DBusAddress("/org/freedesktop/DBus", interface="org.freedesktop.DBus"),
+        "NameOwnerChanged",
+        "sss",
+        ("other.service", "", ":1.99"),
+    )
+    events: list[Message | Exception] = [
+        unrelated,
+        unrelated,
+        unrelated,
+        unrelated,
+        ConnectionResetError(),
+    ]
+    consumed = 0
+
+    class FakeConnection:
+        def receive(self, timeout: float | None = None) -> Message:
+            nonlocal now, consumed
+            del timeout
+            item = events[consumed]
+            consumed += 1
+            now += 10.0
+            if isinstance(item, Exception):
+                raise item
+
+            return item
+
+        def send(self, message: Message) -> None:
+            del message
+
+    service = overlay_helper.OverlayInputService(
+        connection=FakeConnection(),  # type: ignore[arg-type]
+        overlays=RecordingOverlays(),
+        idle_timeout_s=30.0,
+        clock=lambda: now,
+    )
+    service.run()
+    assert consumed == 3

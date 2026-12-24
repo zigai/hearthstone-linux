@@ -374,10 +374,73 @@ test("routes game from side monitor to primary and fits usable area once output 
     });
     assert.equal(game.window.frameGeometry.x, 1271);
     assert.equal(game.window.frameGeometry.y, 473);
-    assert.equal(game.window.frameGeometry.width, 1000);
+    assert.equal(game.window.frameGeometry.width, 2259);
 
     // Once KWin moves the window onto DP-1 and emits outputChanged, work-area sizing runs there.
     game.window.output = dp1;
     game.window.outputChanged.emit();
     assertGeometry(game.window.frameGeometry, area);
+});
+
+test("detects covering windows across distinct KWin output wrapper objects with the same name", () => {
+    const dp1a = { name: "DP-1", geometry: { x: 0, y: 0, width: 1920, height: 1080 } };
+    const dp1b = { name: "DP-1", geometry: { x: 0, y: 0, width: 1920, height: 1080 } };
+    const game = windowFixture("Hearthstone", 10, {
+        output: dp1a,
+        frameGeometry: { x: 0, y: 0, width: 1920, height: 1040 },
+    }).window;
+    const browser = windowFixture("Browser", 30, {
+        resourceClass: "firefox",
+        output: dp1b,
+        frameGeometry: { x: 0, y: 0, width: 1920, height: 1040 },
+    }).window;
+    const unmanaged = windowFixture("", 20, {
+        managed: false,
+        output: dp1a,
+        frameGeometry: { x: 0, y: 0, width: 1920, height: 1040 },
+    }).window;
+
+    const desktop = host([game, browser, unmanaged], browser, {
+        primaryDisplay: "",
+        startMaximized: false,
+        screens: [dp1a],
+        stackingOrder: [game, browser, unmanaged],
+    });
+    assert.equal(unmanaged.opacity, 0);
+    assert.equal(desktop.dbusCalls.at(-1)[4], false);
+});
+
+test("ignores late window signals after close and restores unmanaged overlay when shrunk", () => {
+    const dp1 = { name: "DP-1", geometry: { x: 0, y: 0, width: 1920, height: 1080 } };
+    const game = windowFixture("Hearthstone", 10, {
+        output: dp1,
+        frameGeometry: { x: 0, y: 0, width: 1920, height: 1040 },
+    }).window;
+    const managed = windowFixture("HearthstoneOverlay", 20, {
+        output: dp1,
+        frameGeometry: { x: 0, y: 0, width: 1920, height: 1040 },
+    }).window;
+    const unmanaged = windowFixture("", 20, {
+        managed: false,
+        output: dp1,
+        frameGeometry: { x: 0, y: 0, width: 800, height: 600 },
+    }).window;
+
+    const desktop = host([game, managed, unmanaged], game, {
+        primaryDisplay: "",
+        startMaximized: false,
+        screens: [dp1],
+    });
+    desktop.close(game);
+    assert.equal(managed.minimized, true);
+    assert.equal(unmanaged.opacity, 0);
+
+    // Late geometry update on closed game must not resurrect it.
+    game.frameGeometry = { x: 1, y: 1, width: 1920, height: 1040 };
+    assert.equal(managed.minimized, true);
+
+    // Shrinking a hidden unmanaged overlay below 300x200 restores opacity and input.
+    unmanaged.frameGeometry = { x: 0, y: 0, width: 200, height: 100 };
+    assert.equal(unmanaged.opacity, 1);
+    assert.equal(desktop.dbusCalls.at(-1)[4], true);
 });

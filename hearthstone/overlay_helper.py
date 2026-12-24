@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import time
@@ -112,15 +113,15 @@ class X11OverlayWindows:
         except DisplayError as e:
             raise HearthstoneError(f"cannot connect to the X11 display: {e}") from e
 
-        try:
+        with contextlib.ExitStack() as stack:
+            stack.callback(display.close)
             if not display.has_extension("SHAPE"):
                 raise HearthstoneError("the X11 display does not support the SHAPE extension")
 
             display.set_error_handler(_ignore_async_x_error)
-            return cls(display)
-        except BaseException:
-            display.close()
-            raise
+            overlays = cls(display)
+            stack.pop_all()
+            return overlays
 
     def __enter__(self) -> Self:
         return self
@@ -209,13 +210,15 @@ class OverlayInputService:
             except ConnectionResetError:
                 return
 
-            last_activity = self._clock()
             if self._is_name_lost(message):
                 return
 
             reply = self.handle_method_call(message)
             if reply is not None:
+                last_activity = self._clock()
                 self._connection.send(reply)
+            elif self._is_idle(last_activity):
+                return
 
     def handle_method_call(self, message: Message) -> Message | None:
         """Build the reply for a method call; other message types get none."""

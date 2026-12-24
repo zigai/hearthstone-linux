@@ -58,9 +58,12 @@ function identify(window) {
 
     if (isUnmanagedOverlay) {
         unmanagedOverlays.add(window);
-    } else {
+    } else if (unmanagedOverlays.has(window)) {
         unmanagedOverlays.delete(window);
+        const hadDisabledInput = unmanagedInputState.get(window) === false;
         unmanagedInputState.delete(window);
+        if (window.opacity !== 1) window.opacity = 1;
+        if (hadDisabledInput) syncUnmanagedOverlayInput(window, true);
     }
 
     if (isBatch) {
@@ -156,7 +159,8 @@ function isGameCovered(game) {
                 }
                 if (games.has(other) || overlays.has(other)) continue;
                 if (!isOnCurrentDesktop(other)) continue;
-                if (game.output && other.output && other.output !== game.output) continue;
+                if (game.output && other.output && !isSameOutput(game.output, other.output))
+                    continue;
                 if (framesOverlap(gameFrame, other.frameGeometry)) return true;
             }
             return false;
@@ -166,7 +170,11 @@ function isGameCovered(game) {
     const active = workspace.activeWindow;
     const activeIsStack = Boolean(active && (games.has(active) || overlays.has(active)));
     const activeOnOtherScreen = Boolean(
-        active && !activeIsStack && game.output && active.output && active.output !== game.output,
+        active &&
+        !activeIsStack &&
+        game.output &&
+        active.output &&
+        !isSameOutput(game.output, active.output),
     );
     return Boolean(active && !activeIsStack && !activeOnOtherScreen && !active.desktopWindow);
 }
@@ -290,7 +298,7 @@ function synchronizeOnce() {
             !activeIsStack &&
             targetGame.output &&
             active.output &&
-            active.output !== targetGame.output,
+            !isSameOutput(targetGame.output, active.output),
         );
         const above = show && (activeIsStack || activeOnOtherScreen);
 
@@ -362,33 +370,27 @@ function watch(window) {
     if (watched.has(window)) return;
     watched.add(window);
     identify(window);
-    if (window.captionChanged)
-        window.captionChanged.connect(() => {
-            identify(window);
-            synchronize();
-        });
-    if (window.minimizedChanged) window.minimizedChanged.connect(synchronize);
-    if (window.frameGeometryChanged)
-        window.frameGeometryChanged.connect(() => {
-            identify(window);
-            synchronize();
-        });
-    if (window.clientGeometryChanged) window.clientGeometryChanged.connect(synchronize);
-    if (window.outputChanged) window.outputChanged.connect(synchronize);
-    if (window.fullScreenChanged)
-        window.fullScreenChanged.connect(() => {
-            identify(window);
-            synchronize();
-        });
-    if (window.keepAboveChanged) window.keepAboveChanged.connect(synchronize);
-    if (window.windowClassChanged)
-        window.windowClassChanged.connect(() => {
-            identify(window);
-            synchronize();
-        });
-    if (window.transientChanged) window.transientChanged.connect(synchronize);
+    const onIdentifyAndSync = () => {
+        if (!watched.has(window)) return;
+        identify(window);
+        synchronize();
+    };
+    const onSync = () => {
+        if (!watched.has(window)) return;
+        synchronize();
+    };
+    if (window.captionChanged) window.captionChanged.connect(onIdentifyAndSync);
+    if (window.minimizedChanged) window.minimizedChanged.connect(onSync);
+    if (window.frameGeometryChanged) window.frameGeometryChanged.connect(onIdentifyAndSync);
+    if (window.clientGeometryChanged) window.clientGeometryChanged.connect(onSync);
+    if (window.outputChanged) window.outputChanged.connect(onSync);
+    if (window.fullScreenChanged) window.fullScreenChanged.connect(onIdentifyAndSync);
+    if (window.keepAboveChanged) window.keepAboveChanged.connect(onSync);
+    if (window.windowClassChanged) window.windowClassChanged.connect(onIdentifyAndSync);
+    if (window.transientChanged) window.transientChanged.connect(onSync);
     if (window.closed) {
         window.closed.connect(() => {
+            if (!watched.has(window)) return;
             watched.delete(window);
             games.delete(window);
             overlays.delete(window);
